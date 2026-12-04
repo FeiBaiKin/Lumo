@@ -130,7 +130,7 @@ func (s *SessionStore) Touch(ctx context.Context, session *Session) error {
 	}
 	_, err := s.db.NewUpdate().
 		Model((*Session)(nil)).
-		Set("last_seen_at = now()").
+		Set("last_seen_at = NOW(6)").
 		Set("expires_at = ?", now.Add(SessionTTL)).
 		Where("token_hash = ?", session.TokenHash).
 		Exec(ctx)
@@ -176,7 +176,7 @@ func (s *SessionStore) DeleteAllForUser(ctx context.Context, userID int64) error
 func (s *SessionStore) DeleteExpired(ctx context.Context) (int64, error) {
 	res, err := s.db.NewDelete().
 		Model((*Session)(nil)).
-		Where("expires_at <= now()").
+		Where("expires_at <= NOW(6)").
 		Exec(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("清理过期会话: %w", err)

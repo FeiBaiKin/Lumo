@@ -23,7 +23,7 @@ type Extension struct {
 	Resource string `bun:"resource,notnull"    json:"resource" doc:"URL 里的复数段，由 kind 推导"`
 	Name     string `bun:"name,notnull"        json:"name"     doc:"DNS-1123 名称，在同一资源下唯一"`
 	// Spec 是自定义字段，核心不解释其内容，只整体存取。
-	Spec      map[string]any `bun:"spec,type:jsonb"     json:"spec" doc:"自定义字段，服务端不解释其内容"`
+	Spec      map[string]any `bun:"spec,type:json"      json:"spec" doc:"自定义字段，服务端不解释其内容"`
 	CreatedAt time.Time      `bun:"created_at,nullzero" json:"createdAt"`
 	UpdatedAt time.Time      `bun:"updated_at,nullzero" json:"updatedAt"`
 

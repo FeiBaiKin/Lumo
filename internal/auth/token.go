@@ -127,7 +127,7 @@ func (s *TokenStore) Lookup(ctx context.Context, plaintext string) (*AccessToken
 func (s *TokenStore) TouchLastUsed(ctx context.Context, id int64) error {
 	_, err := s.db.NewUpdate().
 		Model((*AccessToken)(nil)).
-		Set("last_used_at = now()").
+		Set("last_used_at = NOW(6)").
 		Where("id = ?", id).
 		Exec(ctx)
 	if err != nil {

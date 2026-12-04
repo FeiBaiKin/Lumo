@@ -72,7 +72,7 @@ type Post struct {
 	AuthorID    int64          `bun:"author_id,notnull"   json:"authorId"`
 	PublishedAt *time.Time     `bun:"published_at"        json:"publishedAt" doc:"发布时间；定时发布时为计划时间"`
 	TrashedAt   *time.Time     `bun:"trashed_at"          json:"trashedAt"`
-	Meta        map[string]any `bun:"meta,type:jsonb"     json:"meta" doc:"扩展元数据"`
+	Meta        map[string]any `bun:"meta,type:json"      json:"meta" doc:"扩展元数据"`
 	CreatedAt   time.Time      `bun:"created_at,nullzero" json:"createdAt"`
 	UpdatedAt   time.Time      `bun:"updated_at,nullzero" json:"updatedAt"`
 

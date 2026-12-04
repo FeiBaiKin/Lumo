@@ -11,16 +11,18 @@ func TestTouchesContent(t *testing.T) {
 		query string
 		want  bool
 	}{
-		{`UPDATE "posts" AS "p" SET "title" = 'x' WHERE (id = 1)`, true},
-		{`INSERT INTO "comments" ("id", "content") VALUES (DEFAULT, 'x')`, true},
+		{"UPDATE `posts` AS `p` SET `title` = 'x' WHERE (id = 1)", true},
+		{"INSERT INTO `comments` (`id`, `content`) VALUES (DEFAULT, 'x')", true},
 		{`DELETE FROM menu_items WHERE menu_id = 3`, true},
-		{`WITH gone AS (DELETE FROM post_tags WHERE post_id = 1) SELECT 1`, true},
+		{"INSERT IGNORE INTO `favorites` (`user_id`, `post_id`) VALUES (1, 2)", true},
 		{`SELECT p.id, p.updated_at FROM posts AS p WHERE p.status = 'published'`, false},
-		{`UPDATE sessions SET last_seen_at = now() WHERE id = 'x'`, false},
-		{`INSERT INTO rate_limits (key, hits) VALUES ('k', 1) ON CONFLICT (key) DO UPDATE SET hits = rate_limits.hits + 1`, false},
+		{`UPDATE sessions SET last_seen_at = NOW(6) WHERE token_hash = 'x'`, false},
+		{"INSERT INTO rate_limits (`key`, count, expires_at) VALUES ('k', 1, NOW(6)) ON DUPLICATE KEY UPDATE count = count + 1", false},
 		{`SELECT id FROM job_runs WHERE name = 'x' FOR UPDATE SKIP LOCKED`, false},
-		{`INSERT INTO plugin_kv (plugin, key, value) VALUES ('p', 'k', '1')`, false},
-		{`UPDATE "public"."posts" SET title = 'x'`, true},
+		{"INSERT IGNORE INTO job_runs (name, last_run_at) VALUES ('job', NOW(6))", false},
+		{"INSERT INTO plugin_kv (plugin, `key`, value) VALUES ('p', 'k', '1')", false},
+		{"UPDATE `lumo`.`posts` SET title = 'x'", true},
+		{"UPDATE `lumo`.`sessions` SET last_seen_at = NOW(6)", false},
 	}
 	for _, c := range cases {
 		if got := touchesContent(c.query); got != c.want {

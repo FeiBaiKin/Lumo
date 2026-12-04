@@ -73,9 +73,12 @@ func TestNotifyConsoleHint(t *testing.T) {
 func TestStoreAuthorEmail(t *testing.T) {
 	db := testdb.OpenCore(t)
 	ctx := context.Background()
-	var id int64
-	err := db.DB.NewRaw("INSERT INTO users (username, email, password_hash) VALUES ('writer', 'writer@example.com', 'x') RETURNING id").
-		Scan(ctx, &id)
+	res, err := db.DB.NewRaw("INSERT INTO users (username, email, password_hash) VALUES ('writer', 'writer@example.com', 'x')").
+		Exec(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
 	if err != nil {
 		t.Fatal(err)
 	}

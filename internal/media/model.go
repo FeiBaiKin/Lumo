@@ -43,7 +43,7 @@ type Media struct {
 	Driver       string      `bun:"driver,notnull"      json:"driver" doc:"写入时使用的存储驱动"`
 	StorageKey   string      `bun:"storage_key,notnull" json:"storageKey" doc:"存储内的对象键"`
 	URL          string      `bun:"url"                 json:"url" doc:"公开访问地址"`
-	Thumbnails   []Thumbnail `bun:"thumbnails,type:jsonb" json:"thumbnails" doc:"按最长边生成的多档 WebP 缩略图"`
+	Thumbnails   []Thumbnail `bun:"thumbnails,type:json"  json:"thumbnails" doc:"按最长边生成的多档 WebP 缩略图"`
 	Checksum     string      `bun:"checksum"            json:"checksum" doc:"原文件的 SHA-256"`
 	UploaderID   int64       `bun:"uploader_id,notnull" json:"uploaderId"`
 	Alt          string      `bun:"alt"                 json:"alt" doc:"无障碍替代文本"`

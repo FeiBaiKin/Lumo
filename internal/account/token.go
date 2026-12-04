@@ -74,7 +74,7 @@ func (s *TokenStore) Issue(ctx context.Context, userID int64, purpose string, tt
 	err = s.runInTx(ctx, func(tx bun.Tx) error {
 		if _, delErr := tx.NewDelete().
 			Model((*Token)(nil)).
-			Where("at.user_id = ? AND at.purpose = ?", userID, purpose).
+			Where("user_id = ? AND purpose = ?", userID, purpose).
 			Exec(ctx); delErr != nil {
 			return fmt.Errorf("作废旧令牌: %w", delErr)
 		}
@@ -101,7 +101,7 @@ func (s *TokenStore) Check(ctx context.Context, plaintext, purpose string) (int6
 	token := new(Token)
 	err := s.db.NewSelect().
 		Model(token).
-		Where("at.token_hash = ? AND at.purpose = ? AND at.used_at IS NULL AND at.expires_at > now()",
+		Where("at.token_hash = ? AND at.purpose = ? AND at.used_at IS NULL AND at.expires_at > NOW(6)",
 			auth.HashToken(plaintext), purpose).
 		Scan(ctx)
 	if err != nil {
@@ -115,23 +115,31 @@ func (s *TokenStore) Check(ctx context.Context, plaintext, purpose string) (int6
 
 // Consume 原子地消费令牌，返回所属用户 ID。
 //
-// 必须是一条 UPDATE 按影响行数判成败：先 SELECT 再 UPDATE 的话，
-// 同一封邮件被并发点两次会重置两次密码，第二次覆盖掉第一次刚设的新密码。
-// 单条 UPDATE 由数据库的行锁保证只有一个调用者能把它从「未用」改成「已用」。
+// 单条条件 UPDATE 配合 InnoDB 行锁保证并发下仅一个调用者命中，随后按主键取回 user_id。
 func (s *TokenStore) Consume(ctx context.Context, plaintext, purpose string) (int64, error) {
 	if plaintext == "" {
 		return 0, ErrInvalidToken
 	}
-	var userID int64
-	err := s.db.NewRaw(`UPDATE account_tokens SET used_at = now()
-		WHERE token_hash = ? AND purpose = ? AND used_at IS NULL AND expires_at > now()
-		RETURNING user_id`,
-		auth.HashToken(plaintext), purpose).Scan(ctx, &userID)
+	hash := auth.HashToken(plaintext)
+	res, err := s.db.NewRaw(`UPDATE account_tokens SET used_at = NOW(6)
+		WHERE token_hash = ? AND purpose = ? AND used_at IS NULL AND expires_at > NOW(6)`,
+		hash, purpose).Exec(ctx)
 	if err != nil {
+		return 0, fmt.Errorf("消费令牌: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("消费令牌: %w", err)
+	}
+	if affected == 0 {
+		return 0, ErrInvalidToken
+	}
+	var userID int64
+	if err := s.db.NewRaw(`SELECT user_id FROM account_tokens WHERE token_hash = ?`, hash).Scan(ctx, &userID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, ErrInvalidToken
 		}
-		return 0, fmt.Errorf("消费令牌: %w", err)
+		return 0, fmt.Errorf("查询令牌所属用户: %w", err)
 	}
 	return userID, nil
 }
@@ -144,7 +152,7 @@ func (s *TokenStore) Consume(ctx context.Context, plaintext, purpose string) (in
 func (s *TokenStore) DeleteExpired(ctx context.Context, retention time.Duration) (int64, error) {
 	res, err := s.db.NewDelete().
 		Model((*Token)(nil)).
-		Where("at.expires_at <= ?", time.Now().Add(-retention)).
+		Where("expires_at <= ?", time.Now().Add(-retention)).
 		Exec(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("清理过期令牌: %w", err)

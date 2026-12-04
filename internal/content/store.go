@@ -93,10 +93,10 @@ func (s *Store) Page(ctx context.Context, f *Filter, params api.PageParams) ([]P
 			"WHERE pt.post_id = p.id AND t.slug = ?)", f.TagSlug)
 	}
 	if query := strings.TrimSpace(f.Query); query != "" {
-		q = q.Where("p.title ILIKE ?", "%"+escapeLike(query)+"%")
+		q = q.Where("LOWER(p.title) LIKE ? ESCAPE '\\\\'", "%"+escapeLike(strings.ToLower(query))+"%")
 	}
 	if f.PublicOnly {
-		q = q.OrderExpr("p.pinned DESC, p.published_at DESC NULLS LAST, p.id DESC")
+		q = q.OrderExpr("p.pinned DESC, p.published_at DESC, p.id DESC")
 	} else {
 		q = q.OrderExpr("p.updated_at DESC, p.id DESC")
 	}
@@ -139,7 +139,7 @@ func (s *Store) Create(ctx context.Context, p *Post, categoryIDs, tagIDs []int64
 		p.Meta = map[string]any{}
 	}
 	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewInsert().Model(p).Returning("*").Exec(ctx); err != nil {
+		if _, err := tx.NewInsert().Model(p).Exec(ctx); err != nil {
 			return translate(fmt.Errorf("创建内容: %w", err))
 		}
 		if err := setTerms(ctx, tx, p, categoryIDs, tagIDs); err != nil {
@@ -224,16 +224,33 @@ func (s *Store) DeletePermanently(ctx context.Context, typ Type, id int64) error
 
 // PublishDue 把计划时间已到的定时内容推进为已发布，返回被推进的那些。
 //
-// 单条幂等 UPDATE：多实例同时执行也不会重复发布或互相干扰；只有真正改到行的那个实例
-// 拿得到 RETURNING 的结果，post.published 因此只发一次。
+// 事务内用 FOR UPDATE SKIP LOCKED 认领到期行再更新状态：多实例同时扫描互不阻塞
+// 且不会重复发布，post.published 动作因此只派发一次。
 func (s *Store) PublishDue(ctx context.Context) ([]Post, error) {
 	var out []Post
-	err := s.db.NewUpdate().Model(&out).
-		Set("status = ?", StatusPublished).
-		Set("updated_at = now()").
-		Where("status = ? AND published_at <= now()", StatusScheduled).
-		Returning("id, type, title, slug, status, author_id, published_at").
-		Scan(ctx)
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := tx.NewSelect().Model(&out).
+			Column("id", "type", "title", "slug", "status", "author_id", "published_at").
+			Where("p.status = ? AND p.published_at <= NOW(6)", StatusScheduled).
+			For("UPDATE SKIP LOCKED").
+			Scan(ctx); err != nil {
+			return err
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		ids := make([]int64, len(out))
+		for i := range out {
+			ids[i] = out[i].ID
+			out[i].Status = StatusPublished
+		}
+		_, err := tx.NewUpdate().Model((*Post)(nil)).
+			Set("status = ?", StatusPublished).
+			Set("updated_at = NOW(6)").
+			Where("id IN (?)", bun.List(ids)).
+			Exec(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("推进定时发布: %w", err)
 	}
@@ -280,12 +297,22 @@ func addRevision(ctx context.Context, tx bun.Tx, p *Post, authorID int64) error 
 		return fmt.Errorf("记录修订: %w", err)
 	}
 
-	// 保留最近 RevisionsKept 版；用子查询定位需要保留的 ID。
-	keep := tx.NewSelect().Model((*Revision)(nil)).Column("rv.id").
-		Where("rv.post_id = ?", p.ID).Order("rv.id DESC").Limit(RevisionsKept)
+	// 保留最近 RevisionsKept 版：先定位第 RevisionsKept 新的 ID，再删更早的记录
+	// （MySQL / MariaDB 不允许 DELETE 语句里直接嵌套同表的 LIMIT 子查询）。
+	var cutoff int64
+	err := tx.NewSelect().Model((*Revision)(nil)).Column("rv.id").
+		Where("rv.post_id = ?", p.ID).
+		Order("rv.id DESC").
+		Limit(1).Offset(RevisionsKept-1).
+		Scan(ctx, &cutoff)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("查询待清理修订边界: %w", err)
+	}
 	if _, err := tx.NewDelete().Model((*Revision)(nil)).
-		Where("post_id = ?", p.ID).
-		Where("id NOT IN (?)", keep).
+		Where("post_id = ? AND id < ?", p.ID, cutoff).
 		Exec(ctx); err != nil {
 		return fmt.Errorf("清理旧修订: %w", err)
 	}

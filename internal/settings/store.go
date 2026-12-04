@@ -2,6 +2,7 @@ package settings
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -13,7 +14,7 @@ type record struct {
 	bun.BaseModel `bun:"table:settings,alias:st"`
 
 	Name      string         `bun:"name,pk"`
-	Values    map[string]any `bun:"values,type:jsonb"`
+	Values    map[string]any `bun:"values,type:json"`
 	UpdatedAt time.Time      `bun:"updated_at,nullzero"`
 }
 
@@ -44,11 +45,16 @@ func (s *Store) Save(ctx context.Context, name string, values map[string]any) er
 	if values == nil {
 		values = map[string]any{}
 	}
-	row := &record{Name: name, Values: values, UpdatedAt: time.Now()}
-	_, err := s.db.NewInsert().Model(row).
-		On("CONFLICT (name) DO UPDATE").
-		Set("values = EXCLUDED.values").
-		Set("updated_at = EXCLUDED.updated_at").
+	raw, err := json.Marshal(values)
+	if err != nil {
+		return fmt.Errorf("编码设置 %s: %w", name, err)
+	}
+	now := time.Now()
+	row := &record{Name: name, Values: values, UpdatedAt: now}
+	_, err = s.db.NewInsert().Model(row).
+		On("DUPLICATE KEY UPDATE").
+		Set("`values` = ?", string(raw)).
+		Set("updated_at = ?", now).
 		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("写入设置 %s: %w", name, err)

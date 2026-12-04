@@ -308,7 +308,7 @@ func makeRef(p *ResourceParams, name string) (Ref, error) {
 
 // parseWhere 把 where=key=value 形式的条件解析成对 spec 的包含匹配。
 //
-// 只支持顶层字段的等值比较：jsonb 的 @> 正好是这个语义，且能走核心迁移建好的 GIN 索引。
+// 只支持顶层字段的等值比较，通过 JSON_CONTAINS 落实包含语义。
 // 值按 JSON 字面量解释——true / false / null 与数字各按其类型比较，其余一律当字符串。
 func parseWhere(clauses []string) (map[string]any, error) {
 	if len(clauses) == 0 {

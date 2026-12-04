@@ -2,6 +2,7 @@ package theme
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"sort"
@@ -170,7 +171,7 @@ type settingsRecord struct {
 
 	Theme  string         `bun:"theme,pk"`
 	Group  string         `bun:"group_name,pk"`
-	Values map[string]any `bun:"values,type:jsonb"`
+	Values map[string]any `bun:"values,type:json"`
 }
 
 // SettingsStore 持久化主题设置值。
@@ -206,11 +207,15 @@ func (s *SettingsStore) Save(ctx context.Context, theme, group string, values ma
 	if values == nil {
 		values = map[string]any{}
 	}
+	raw, err := json.Marshal(values)
+	if err != nil {
+		return fmt.Errorf("编码主题设置: %w", err)
+	}
 	row := &settingsRecord{Theme: theme, Group: group, Values: values}
-	_, err := s.db.NewInsert().Model(row).
-		On("CONFLICT (theme, group_name) DO UPDATE").
-		Set("values = EXCLUDED.values").
-		Set("updated_at = now()").
+	_, err = s.db.NewInsert().Model(row).
+		On("DUPLICATE KEY UPDATE").
+		Set("`values` = ?", string(raw)).
+		Set("updated_at = NOW(6)").
 		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("写入主题设置: %w", err)
@@ -259,9 +264,9 @@ func (s *StateStore) Active(ctx context.Context) (string, error) {
 func (s *StateStore) SetActive(ctx context.Context, name string) error {
 	row := &activeRecord{ID: 1, Active: name}
 	_, err := s.db.NewInsert().Model(row).
-		On("CONFLICT (id) DO UPDATE").
-		Set("active = EXCLUDED.active").
-		Set("updated_at = now()").
+		On("DUPLICATE KEY UPDATE").
+		Set("active = ?", name).
+		Set("updated_at = NOW(6)").
 		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("写入启用主题: %w", err)

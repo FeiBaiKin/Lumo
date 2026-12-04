@@ -85,8 +85,8 @@ func (s *Store) FindVerifiedByEmail(ctx context.Context, email string) (*userRow
 func (s *Store) MarkEmailVerified(ctx context.Context, userID int64) error {
 	_, err := s.db.NewUpdate().
 		Model((*userRow)(nil)).
-		Set("email_verified_at = coalesce(email_verified_at, now())").
-		Set("updated_at = now()").
+		Set("email_verified_at = coalesce(email_verified_at, NOW(6))").
+		Set("updated_at = NOW(6)").
 		Where("id = ?", userID).
 		Exec(ctx)
 	if err != nil {
@@ -105,7 +105,7 @@ func (s *Store) UpdateProfile(ctx context.Context, userID int64, displayName, bi
 		Model((*userRow)(nil)).
 		Set("display_name = ?", displayName).
 		Set("bio = ?", bio).
-		Set("updated_at = now()").
+		Set("updated_at = NOW(6)").
 		Where("id = ?", userID).
 		Exec(ctx)
 	if err != nil {
@@ -132,7 +132,7 @@ func (s *Store) updateImage(ctx context.Context, userID int64, column, url, acti
 	_, err := s.db.NewUpdate().
 		Model((*userRow)(nil)).
 		Set(column+" = ?", url).
-		Set("updated_at = now()").
+		Set("updated_at = NOW(6)").
 		Where("id = ?", userID).
 		Exec(ctx)
 	if err != nil {

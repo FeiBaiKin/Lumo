@@ -5,10 +5,14 @@ import (
 	"unicode"
 )
 
-// maxTokens 是单个字段的词元上限。
+// tokenPrefix 是写入 FULLTEXT 索引前加在每个词元前的 ASCII 前缀。
 //
-// tsvector 单列上限 1 MB，超了 PostgreSQL 直接报错而不是截断。一篇六万汉字的长文
-// 约合六万个二元组、420 KB，这个上限留足了余量。
+// 作用有二：把 1~2 字词元（单字、汉字二元组、go/ai 等短拉丁词）拉长到至少 3 字符，
+// 绕开 InnoDB 默认 innodb_ft_min_token_size=3；同时避免命中默认英文停用词表，
+// 从而无需改动数据库 my.cnf 或安装外部插件即可开箱支持中日韩与短词检索。
+const tokenPrefix = "tk"
+
+// maxTokens 是单个字段的词元上限，控制单行索引体积。
 const maxTokens = 60000
 
 // maxTokenRunes 是单个拉丁词的长度上限：更长的多半是 base64 或哈希，进索引只是噪音。
@@ -19,7 +23,7 @@ const maxQueryTokens = 64
 
 // segment 是一段连续同类字符切出的词元。
 //
-// 查询侧需要知道哪些词元原本挨在一起，才能用短语算子还原相邻关系，
+// 查询侧需要知道哪些词元原本挨在一起，才能用短语匹配还原相邻关系，
 // 故切词的原语按段返回，Tokenize 只是把它摊平。
 type segment struct {
 	tokens []string
@@ -31,12 +35,8 @@ type segment struct {
 
 // Tokenize 把一段文本切成检索用的词元。
 //
-// 中日韩文字按**二元组**切分（「全文搜索」→ 全文 / 文搜 / 搜索），拉丁字母与数字
+// 中日韩文字按二元组切分（「全文搜索」→ 全文 / 文搜 / 搜索），拉丁字母与数字
 // 按连续串切分并转小写，其余字符一律当分隔符。
-//
-// 不引分词词典：词典要么体积可观、要么需要持续更新，而一旦没收录某个新词，
-// 整篇文章就再也搜不到——二元组不会有这种「静默漏召回」。代价是「东京都」这类
-// 查询会连带命中「京都」，由查询侧的短语匹配收窄（见 TSQuery）。
 func Tokenize(text string) []string {
 	segments := scan(text)
 	out := make([]string, 0, 16)
@@ -51,17 +51,34 @@ func Tokenize(text string) []string {
 	return out
 }
 
-// TSQuery 把用户输入转成 to_tsquery('simple', …) 能解析的查询串；无可用词元时返回空串。
+// IndexText 把一段文本切成带前缀的空格分隔词元串，直接写入 FULLTEXT 索引列。
+func IndexText(text string) string {
+	tokens := Tokenize(text)
+	if len(tokens) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, token := range tokens {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(tokenPrefix)
+		b.WriteString(token)
+	}
+	return b.String()
+}
+
+// BooleanQuery 把用户输入转成 InnoDB FULLTEXT BOOLEAN MODE 的两组查询串：
 //
-// 同一段 CJK 文字切出的二元组用短语算子 `<->` 相连：「东京都」切成 东京 / 京都，
-// 若用 `&` 连接，「京都的东京饭店」这种八竿子打不着的文字也会命中；`<->` 要求两个
-// 二元组在原文中相邻，效果等价于子串匹配。段与段之间用 `&`，即各段都要出现。
+//   - required：每段带 `+`，用于 WHERE 过滤，要求全部段落均出现；
+//   - scored：不带 `+`，用于标题 / 摘要 / 正文分列加权打分，防止跨列命中时单列得分为 0。
 //
-// 只有一个汉字的段落对不上二元组索引（索引里是「中文」而不是「中」），故退化为
-// 前缀匹配 `'中':*`——它能命中所有以该字开头的二元组。
-func TSQuery(text string) string {
+// 同一段多字 CJK 切出的二元组用双引号短语相连，要求二元组在原文相邻；
+// 单个 CJK 字退化为前缀通配 `tk<字>*`。无可用词元时两者均返回空串。
+func BooleanQuery(text string) (required, scored string) {
 	segments := scan(text)
-	parts := make([]string, 0, len(segments))
+	reqParts := make([]string, 0, len(segments))
+	scoreParts := make([]string, 0, len(segments))
 	budget := maxQueryTokens
 
 	for _, seg := range segments {
@@ -74,20 +91,23 @@ func TSQuery(text string) string {
 		}
 		budget -= len(tokens)
 
+		var expr string
 		switch {
 		case seg.single:
-			parts = append(parts, quoteLexeme(tokens[0])+":*")
+			expr = tokenPrefix + tokens[0] + "*"
 		case seg.cjk && len(tokens) > 1:
-			quoted := make([]string, 0, len(tokens))
-			for _, token := range tokens {
-				quoted = append(quoted, quoteLexeme(token))
+			prefixed := make([]string, len(tokens))
+			for i, token := range tokens {
+				prefixed[i] = tokenPrefix + token
 			}
-			parts = append(parts, "("+strings.Join(quoted, " <-> ")+")")
+			expr = `"` + strings.Join(prefixed, " ") + `"`
 		default:
-			parts = append(parts, quoteLexeme(tokens[0]))
+			expr = tokenPrefix + tokens[0]
 		}
+		reqParts = append(reqParts, "+"+expr)
+		scoreParts = append(scoreParts, expr)
 	}
-	return strings.Join(parts, " & ")
+	return strings.Join(reqParts, " "), strings.Join(scoreParts, " ")
 }
 
 // scan 按「连续同类字符」把文本分段切词。
@@ -155,9 +175,6 @@ func wordToken(run []rune) string {
 }
 
 // isCJK 判断是否为按字切分的东亚文字。
-//
-// 这些文字不用空格分词，逐字成义，故走二元组；其余文字（含西里尔、希腊、阿拉伯）
-// 都以空格或标点分词，按整词处理即可。
 func isCJK(r rune) bool {
 	return unicode.Is(unicode.Han, r) ||
 		unicode.Is(unicode.Hiragana, r) ||
@@ -168,12 +185,4 @@ func isCJK(r rune) bool {
 // isWordRune 判断是否为构成词的字符。
 func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
-}
-
-// quoteLexeme 把词元包成 tsquery 的引号形式。
-//
-// 词元只可能是字母、数字或 CJK 字符，不会含单引号；转义仍然写上，
-// 免得将来放宽切词规则时这里成了注入点。
-func quoteLexeme(token string) string {
-	return "'" + strings.ReplaceAll(token, "'", "''") + "'"
 }

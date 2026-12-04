@@ -44,7 +44,7 @@ type Searcher interface {
 	Search(ctx context.Context, params *Params) (*Result, error)
 }
 
-// Service 是基于 PostgreSQL tsvector 的搜索实现。
+// Service 是基于 MySQL / MariaDB FULLTEXT 的搜索实现。
 type Service struct {
 	store  *Store
 	logger *slog.Logger
@@ -60,13 +60,13 @@ func NewService(store *Store, logger *slog.Logger) *Service {
 
 // Search 按相关度返回命中的内容；关键词切不出任何词元时返回空结果而不是报错。
 func (s *Service) Search(ctx context.Context, params *Params) (*Result, error) {
-	tsquery := TSQuery(params.Query)
-	if tsquery == "" {
+	required, scored := BooleanQuery(params.Query)
+	if required == "" {
 		return &Result{Hits: []Hit{}}, nil
 	}
 
 	page := params.Page.Normalize()
-	hits, total, err := s.store.Search(ctx, tsquery, params.Types, page.Limit(), page.Offset())
+	hits, total, err := s.store.Search(ctx, required, scored, params.Types, page.Limit(), page.Offset())
 	if err != nil {
 		return nil, err
 	}
@@ -81,14 +81,14 @@ func (s *Service) Search(ctx context.Context, params *Params) (*Result, error) {
 func (s *Service) SearchPostIDs(ctx context.Context, query string, limit, offset int) (
 	ids []int64, total int, err error,
 ) {
-	tsquery := TSQuery(query)
-	if tsquery == "" {
+	required, scored := BooleanQuery(query)
+	if required == "" {
 		return nil, 0, nil
 	}
 	limit = min(max(limit, 1), api.MaxPageSize)
 	offset = max(offset, 0)
 
-	hits, total, err := s.store.Search(ctx, tsquery, []string{"post"}, limit, offset)
+	hits, total, err := s.store.Search(ctx, required, scored, []string{"post"}, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}

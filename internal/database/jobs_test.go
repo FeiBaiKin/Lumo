@@ -28,7 +28,7 @@ func TestClaimRunOncePerPeriod(t *testing.T) {
 		t.Fatalf("另一个任务的认领 = %v, %v；任务之间不该互相影响", other, err)
 	}
 
-	if _, execErr := db.ExecContext(ctx, "UPDATE job_runs SET last_run_at = now() - interval '2 hours' WHERE name = 'job'"); execErr != nil {
+	if _, execErr := db.ExecContext(ctx, "UPDATE job_runs SET last_run_at = DATE_SUB(NOW(6), INTERVAL 2 HOUR) WHERE name = 'job'"); execErr != nil {
 		t.Fatal(execErr)
 	}
 	later, err := database.ClaimRun(ctx, db.DB, "job", time.Hour)

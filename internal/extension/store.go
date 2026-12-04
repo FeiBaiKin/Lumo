@@ -39,7 +39,7 @@ type ListParams struct {
 	Group    string
 	Version  string
 	Resource string
-	// Match 是对 spec 的包含匹配（jsonb @>），走核心迁移建好的 GIN 索引。
+	// Match 是对 spec 的包含匹配（JSON_CONTAINS）。
 	Match map[string]any
 	// Sort 是排序方式，取值见 sortExpr。
 	Sort string
@@ -83,7 +83,7 @@ func (s *Store) List(ctx context.Context, params *ListParams) ([]Extension, int,
 		if err != nil {
 			return nil, 0, fmt.Errorf("%w：筛选条件无法序列化", ErrInvalid)
 		}
-		query = query.Where("ext.spec @> ?::jsonb", string(encoded))
+		query = query.Where("JSON_CONTAINS(ext.spec, ?)", string(encoded))
 	}
 
 	total, err := query.Limit(params.Page.Limit()).Offset(params.Page.Offset()).ScanAndCount(ctx)
@@ -171,7 +171,7 @@ func (s *Store) Update(ctx context.Context, e *Extension) error {
 // Delete 按地址删除一条记录。
 func (s *Store) Delete(ctx context.Context, ref Ref) error {
 	res, err := s.db.NewDelete().Model((*Extension)(nil)).
-		Where("ext.api_group = ? AND ext.version = ? AND ext.resource = ? AND ext.name = ?",
+		Where("api_group = ? AND version = ? AND resource = ? AND name = ?",
 			ref.Group, ref.Version, ref.Resource, ref.Name).
 		Exec(ctx)
 	if err != nil {

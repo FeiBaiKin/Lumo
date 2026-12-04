@@ -97,7 +97,7 @@ type Role struct {
 	Name        string            `bun:"name,notnull"        json:"name"`
 	Label       string            `bun:"label"               json:"label"`
 	Description string            `bun:"description"         json:"description"`
-	Permissions []perm.Permission `bun:"permissions,type:jsonb" json:"permissions"`
+	Permissions []perm.Permission `bun:"permissions,type:json" json:"permissions"`
 	Builtin     bool              `bun:"builtin"             json:"builtin"`
 	// Locked 为真表示该角色不对站长开放：不可改、不可删，也不在角色管理页出现
 	// （仍可分配给用户）。目前只有 super-admin 是锁定的。
@@ -169,7 +169,7 @@ type AccessToken struct {
 	UserID    int64  `bun:"user_id,notnull" json:"userId"`
 	Name      string `bun:"name,notnull"    json:"name"`
 	// Scopes 为空表示没有任何权限；签发时省略 scope 会展开成调用者当时的全部权限再落库。
-	Scopes     []perm.Permission `bun:"scopes,type:jsonb" json:"scopes"`
+	Scopes     []perm.Permission `bun:"scopes,type:json" json:"scopes"`
 	ExpiresAt  *time.Time        `bun:"expires_at"        json:"expiresAt,omitempty"`
 	LastUsedAt *time.Time        `bun:"last_used_at"      json:"lastUsedAt,omitempty"`
 	CreatedAt  time.Time         `bun:"created_at,nullzero" json:"createdAt"`

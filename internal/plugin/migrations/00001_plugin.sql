@@ -1,35 +1,32 @@
 -- +goose Up
 -- 插件生命周期。
---
--- 插件状态是核心资产，与主题的 theme_state 同级，故用强类型表而不是 extensions：
--- 后者经 Extension 平面开放通用 CRUD，插件记录被随手改写会让目录与库对不上。
 
 CREATE TABLE plugins (
-    name            text        PRIMARY KEY,
-    version         text        NOT NULL,
-    display_name    text        NOT NULL,
-    description     text        NOT NULL DEFAULT '',
-    author          text        NOT NULL DEFAULT '',
-    enabled         boolean     NOT NULL DEFAULT false,
+    name            VARCHAR(64)   PRIMARY KEY,
+    version         VARCHAR(64)   NOT NULL,
+    display_name    VARCHAR(128)  NOT NULL,
+    description     VARCHAR(1024) NOT NULL DEFAULT '',
+    author          VARCHAR(128)  NOT NULL DEFAULT '',
+    enabled         BOOLEAN       NOT NULL DEFAULT false,
     -- 清单原文：升级时用来比对，也省得为每个字段都加一列。
-    manifest        jsonb       NOT NULL DEFAULT '{}'::jsonb,
-    installed_at    timestamptz NOT NULL DEFAULT now(),
-    updated_at      timestamptz NOT NULL DEFAULT now(),
+    manifest        JSON          NOT NULL DEFAULT (JSON_OBJECT()),
+    installed_at    DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at      DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
 
     -- 与目录名同形（DNS-1123）
-    CONSTRAINT plugins_name_dns1123 CHECK (name ~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
-);
+    CONSTRAINT plugins_name_dns1123 CHECK (name COLLATE utf8mb4_bin REGEXP '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 插件的设置值。与 theme_settings 同构：随插件走，卸载时一并清掉。
--- 故用外键级联而不是在代码里记得删——「记得删」这件事迟早会有人忘。
+-- 插件的设置值。外键名显式声明，供 00003_data.sql 解除级联删除。
 CREATE TABLE plugin_settings (
-    plugin      text        NOT NULL REFERENCES plugins(name) ON DELETE CASCADE,
-    group_name  text        NOT NULL,
-    values      jsonb       NOT NULL DEFAULT '{}'::jsonb,
-    updated_at  timestamptz NOT NULL DEFAULT now(),
+    plugin      VARCHAR(64) NOT NULL,
+    group_name  VARCHAR(64) NOT NULL,
+    `values`    JSON        NOT NULL DEFAULT (JSON_OBJECT()),
+    updated_at  DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
 
-    PRIMARY KEY (plugin, group_name)
-);
+    PRIMARY KEY (plugin, group_name),
+    CONSTRAINT plugin_settings_plugin_fkey FOREIGN KEY (plugin) REFERENCES plugins (name) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- +goose Down
 DROP TABLE plugin_settings;

@@ -919,7 +919,7 @@
             "type": "string"
           },
           "port": {
-            "description": "端口，默认 5432",
+            "description": "端口，默认 3306",
             "format": "int64",
             "maximum": 65535,
             "minimum": 1,

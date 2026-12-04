@@ -127,9 +127,9 @@ var ignoredTables = map[string]bool{
 
 var (
 	// notWrites 是含 UPDATE 字样却不写别的表的子句，先抹掉再找写入目标。
-	notWrites = regexp.MustCompile(`(?i)\bdo\s+update\b|\bfor\s+(?:no\s+key\s+)?update\b`)
-	// writeTargets 取出写语句的目标表名，覆盖 bun 生成的带引号写法与手写 SQL。
-	writeTargets = regexp.MustCompile(`(?i)\b(?:insert\s+into|update|delete\s+from|truncate(?:\s+table)?|merge\s+into)\s+(?:only\s+)?"?([a-z_][a-z0-9_]*)"?`)
+	notWrites = regexp.MustCompile(`(?i)\bon\s+duplicate\s+key\s+update\b|\bdo\s+update\b|\bfor\s+(?:no\s+key\s+)?update\b`)
+	// writeTargets 取出写语句的目标表名，覆盖 bun 生成的反引号写法、双引号写法与手写 SQL。
+	writeTargets = regexp.MustCompile("(?i)\\b(?:insert(?:\\s+ignore)?\\s+into|replace\\s+into|update(?:\\s+ignore)?|delete\\s+from|truncate(?:\\s+table)?|merge\\s+into)\\s+(?:only\\s+)?(?:[\"`]?[a-z_][a-z0-9_]*[\"`]?\\.)?[\"`]?([a-z_][a-z0-9_]*)[\"`]?")
 )
 
 // touchesContent 判断一条语句是否写了名单外的表。

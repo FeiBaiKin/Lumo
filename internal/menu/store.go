@@ -89,7 +89,7 @@ func (s *Store) GetBySlug(ctx context.Context, slug string) (*Menu, error) {
 func (s *Store) Create(ctx context.Context, m *Menu) error {
 	now := time.Now()
 	m.CreatedAt, m.UpdatedAt = now, now
-	if _, err := s.db.NewInsert().Model(m).Returning("*").Exec(ctx); err != nil {
+	if _, err := s.db.NewInsert().Model(m).Exec(ctx); err != nil {
 		return translate(fmt.Errorf("创建菜单: %w", err))
 	}
 	return nil
@@ -122,7 +122,7 @@ func (s *Store) Items(ctx context.Context, menuID int64) ([]Item, error) {
 	out := []Item{}
 	if err := s.db.NewSelect().Model(&out).
 		Where("mi.menu_id = ?", menuID).
-		OrderExpr("mi.parent_id NULLS FIRST, mi.position, mi.id").
+		OrderExpr("mi.parent_id ASC, mi.position, mi.id").
 		Scan(ctx); err != nil {
 		return nil, fmt.Errorf("查询菜单条目: %w", err)
 	}
@@ -170,7 +170,7 @@ func (s *Store) ReplaceItems(ctx context.Context, menuID int64, items []Item, pa
 			row.MenuID = menuID
 			row.ParentID = nil
 			row.CreatedAt, row.UpdatedAt = now, now
-			if _, err := tx.NewInsert().Model(&row).Returning("id").Exec(ctx); err != nil {
+			if _, err := tx.NewInsert().Model(&row).Exec(ctx); err != nil {
 				return translate(fmt.Errorf("写入菜单条目: %w", err))
 			}
 			newIDs[i] = row.ID

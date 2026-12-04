@@ -97,14 +97,11 @@ func (s *Store) GetPost(ctx context.Context, kind, slug string) (*Entry, error) 
 }
 
 // query 执行一次内容查询；limit <= 0 表示不限制。
-//
-// 套一层子查询而不是直接拼 LIMIT：entrySelect 自带 ORDER BY，
-// 在外层加限制才能既保住排序又拿到前 N 条。
 func (s *Store) query(ctx context.Context, sql string, limit int) ([]Entry, error) {
 	out := []Entry{}
 	q := s.db.NewRaw(sql)
 	if limit > 0 {
-		q = s.db.NewRaw("SELECT * FROM ("+sql+") AS entries LIMIT ?", limit)
+		q = s.db.NewRaw(sql+" LIMIT ?", limit)
 	}
 	if err := q.Scan(ctx, &out); err != nil {
 		return nil, fmt.Errorf("查询内容: %w", err)

@@ -2,7 +2,9 @@ package comment
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -38,16 +40,39 @@ func NewStore(db bun.IDB) *Store { return &Store{db: db} }
 // SerializeByIP 在一个事务里执行 fn，同一来源 IP 的调用排队进行。
 //
 // 频率判定是「先查这个 IP 的上一条，再写这一条」：同一 IP 几乎同时提交的两条评论
-// 会各自查到「没有上一条」而双双放行。按 IP 取事务级 advisory lock，
-// 后一条要等前一条提交后才去查，多实例下同样成立。
+// 会各自查到「没有上一条」而双双放行。在独占连接上先取 GET_LOCK 再开启事务，
+// 保证前一条提交之后才释放锁，多实例下同样成立。
 func (s *Store) SerializeByIP(ctx context.Context, ip string, fn func(ctx context.Context, tx *Store) error) error {
 	if ip == "" {
 		return fn(ctx, s)
 	}
-	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewRaw("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "lumo.comment.ip:"+ip).Exec(ctx); err != nil {
-			return fmt.Errorf("锁定评论来源: %w", err)
-		}
+	db, ok := s.db.(*bun.DB)
+	if !ok {
+		return fn(ctx, s)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("获取评论锁连接: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	sum := sha256.Sum256([]byte("lumo.comment.ip:" + ip))
+	lockName := "lumo.comment.ip." + hex.EncodeToString(sum[:16])
+
+	var got sql.NullInt64
+	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 10)", lockName).Scan(&got); err != nil {
+		return fmt.Errorf("锁定评论来源: %w", err)
+	}
+	if !got.Valid || got.Int64 != 1 {
+		return errors.New("锁定评论来源超时")
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(unlockCtx, "SELECT RELEASE_LOCK(?)", lockName)
+	}()
+
+	return conn.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		return fn(ctx, &Store{db: tx})
 	})
 }
@@ -78,8 +103,8 @@ func (s *Store) Page(ctx context.Context, filter Filter, params api.PageParams) 
 		q = q.Where("p.author_id = ?", filter.AuthorID)
 	}
 	if text := strings.TrimSpace(filter.Q); text != "" {
-		pattern := "%" + escapeLike(text) + "%"
-		q = q.Where("(cm.content ILIKE ? OR cm.author_name ILIKE ?)", pattern, pattern)
+		pattern := "%" + escapeLike(strings.ToLower(text)) + "%"
+		q = q.Where("(LOWER(cm.content) LIKE ? ESCAPE '\\\\' OR LOWER(cm.author_name) LIKE ? ESCAPE '\\\\')", pattern, pattern)
 	}
 
 	total, err := q.Limit(params.Limit()).Offset(params.Offset()).ScanAndCount(ctx)
@@ -184,7 +209,7 @@ func (s *Store) AuthorEmail(ctx context.Context, userID int64) (string, error) {
 func (s *Store) Create(ctx context.Context, c *Comment) error {
 	now := time.Now()
 	c.CreatedAt, c.UpdatedAt = now, now
-	if _, err := s.db.NewInsert().Model(c).Returning("*").Exec(ctx); err != nil {
+	if _, err := s.db.NewInsert().Model(c).Exec(ctx); err != nil {
 		return translate(fmt.Errorf("创建评论: %w", err))
 	}
 	return nil
@@ -194,7 +219,7 @@ func (s *Store) Create(ctx context.Context, c *Comment) error {
 func (s *Store) UpdateStatus(ctx context.Context, id int64, status Status) error {
 	res, err := s.db.NewUpdate().Model((*Comment)(nil)).
 		Set("status = ?", string(status)).
-		Set("updated_at = now()").
+		Set("updated_at = NOW(6)").
 		Where("id = ?", id).
 		Exec(ctx)
 	if err != nil {

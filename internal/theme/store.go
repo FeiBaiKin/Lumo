@@ -209,7 +209,7 @@ func (r *postRow) toView(author *AuthorView, loc *time.Location) PostView {
 // ---------- 列表 ----------
 
 // listOrder 是前台列表的固定排序：置顶优先，再按发布时间倒序。
-const listOrder = ` ORDER BY p.pinned DESC, p.published_at DESC NULLS LAST, p.id DESC`
+const listOrder = ` ORDER BY p.pinned DESC, p.published_at DESC, p.id DESC`
 
 // Posts 分页返回已发布且公开的文章。
 func (s *Store) Posts(ctx context.Context, page, size int) ([]PostView, int, error) {
@@ -243,27 +243,29 @@ func (s *Store) PostsByAuthor(ctx context.Context, authorID int64, page, size in
 
 // PostsByArchive 分页返回某年（月）的文章。month 为 0 表示整年。
 func (s *Store) PostsByArchive(ctx context.Context, year, month, page, size int) ([]PostView, int, error) {
-	// 年月要按站点时区取：published_at 是 timestamptz，直接 EXTRACT 走的是会话时区，
-	// 东八区凌晨发布的文章会被算进前一天所属的月份，与文章页显示的日期对不上。
-	tz := s.location(ctx).String()
-	where := publicFilter + ` AND p.type = 'post' AND EXTRACT(YEAR FROM p.published_at AT TIME ZONE ?) = ?`
-	args := []any{tz, year}
+	// 按站点时区换算起止 UTC 边界：不依赖数据库是否装载时区表，且可走 published_at 索引。
+	loc := s.location(ctx)
+	var start, end time.Time
 	if month > 0 {
-		where += ` AND EXTRACT(MONTH FROM p.published_at AT TIME ZONE ?) = ?`
-		args = append(args, tz, month)
+		start = time.Date(year, time.Month(month), 1, 0, 0, 0, 0, loc).UTC()
+		end = time.Date(year, time.Month(month)+1, 1, 0, 0, 0, 0, loc).UTC()
+	} else {
+		start = time.Date(year, time.January, 1, 0, 0, 0, 0, loc).UTC()
+		end = time.Date(year+1, time.January, 1, 0, 0, 0, 0, loc).UTC()
 	}
-	return s.pageQuery(ctx, where, args, page, size)
+	where := publicFilter + ` AND p.type = 'post' AND p.published_at >= ? AND p.published_at < ?`
+	return s.pageQuery(ctx, where, []any{start, end}, page, size)
 }
 
 // SearchPosts 分页返回命中关键词的文章，按相关度排序。
 //
-// 装配了 search 模块时走全文索引；否则退回标题与摘要的 ILIKE 模糊匹配，
+// 装配了 search 模块时走全文索引；否则退回标题与摘要的模糊匹配，
 // 保证主题在最小装配下仍有一个能用的搜索页。
 func (s *Store) SearchPosts(ctx context.Context, query string, page, size int) ([]PostView, int, error) {
 	query = strings.TrimSpace(query)
 	if s.searcher == nil {
-		pattern := "%" + escapeLike(query) + "%"
-		where := publicFilter + ` AND p.type = 'post' AND (p.title ILIKE ? OR p.excerpt ILIKE ?)`
+		pattern := "%" + escapeLike(strings.ToLower(query)) + "%"
+		where := publicFilter + ` AND p.type = 'post' AND (LOWER(p.title) LIKE ? ESCAPE '\\' OR LOWER(p.excerpt) LIKE ? ESCAPE '\\')`
 		return s.pageQuery(ctx, where, []any{pattern, pattern}, page, size)
 	}
 
@@ -547,7 +549,7 @@ func (s *Store) GetAuthor(ctx context.Context, username string) (*AuthorView, er
 func (s *Store) RecentPosts(ctx context.Context, n int) ([]PostView, error) {
 	rows := []postRow{}
 	sqlText := `SELECT ` + postColumns + ` FROM posts AS p WHERE ` + publicFilter +
-		` AND p.type = 'post' ORDER BY p.published_at DESC NULLS LAST, p.id DESC LIMIT ?`
+		` AND p.type = 'post' ORDER BY p.published_at DESC, p.id DESC LIMIT ?`
 	if err := s.db.NewRaw(sqlText, n).Scan(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("查询最新文章: %w", err)
 	}
@@ -569,27 +571,22 @@ func (s *Store) ListPosts(ctx context.Context, n int) ([]PostView, error) {
 func (s *Store) PinnedPosts(ctx context.Context, n int) ([]PostView, error) {
 	rows := []postRow{}
 	sqlText := `SELECT ` + postColumns + ` FROM posts AS p WHERE ` + publicFilter +
-		` AND p.type = 'post' AND p.pinned ORDER BY p.published_at DESC NULLS LAST, p.id DESC LIMIT ?`
+		` AND p.type = 'post' AND p.pinned ORDER BY p.published_at DESC, p.id DESC LIMIT ?`
 	if err := s.db.NewRaw(sqlText, n).Scan(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("查询置顶文章: %w", err)
 	}
 	return s.attach(ctx, rows)
 }
 
-// PopularPosts 返回按评论数排序的热门文章。//
 // PopularPosts 返回按评论数排序的热门文章。
 //
-// 判据只有**已通过审核的评论数**：本站不记录浏览量，也不做「阅读数」这种要额外埋点、
-// 又能被刷的东西。评论数是现成的、需要人工审核才能涨的，做「热门」的判据正好。
-// 评论数相同的按发布时间倒序，保证结果稳定（同分时不能每次刷新都换一批）。
-//
-// 页面的评论不参与：热门是文章列表，页面（关于、联系）本就不该出现在首页模块里。
+// 判据只有已通过审核的评论数；评论数相同的按发布时间倒序，保证结果稳定。
 func (s *Store) PopularPosts(ctx context.Context, n int) ([]PostView, error) {
 	rows := []postRow{}
 	const sqlText = `SELECT ` + postColumns + ` FROM posts AS p WHERE ` + publicFilter + `
  AND p.type = 'post'
  ORDER BY (SELECT count(*) FROM comments AS c WHERE c.post_id = p.id AND c.status = 'approved') DESC,
-          p.published_at DESC NULLS LAST, p.id DESC
+          p.published_at DESC, p.id DESC
  LIMIT ?`
 	if err := s.db.NewRaw(sqlText, n).Scan(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("查询热门文章: %w", err)
@@ -665,7 +662,7 @@ SELECT p.id, p.type, p.title, p.slug, p.excerpt, p.cover_url, p.pinned,
        p.template, p.author_id, p.published_at, p.updated_at
 FROM posts AS p JOIN ranked ON ranked.post_id = p.id
 WHERE ` + publicFilter + ` AND p.type = 'post'
-ORDER BY ranked.score DESC, p.published_at DESC NULLS LAST, p.id DESC
+ORDER BY ranked.score DESC, p.published_at DESC, p.id DESC
 LIMIT ?`
 
 	rows := []postRow{}
@@ -686,7 +683,7 @@ LEFT JOIN (
     WHERE ` + publicFilter + ` AND p.type = 'post'
     GROUP BY pc.category_id
 ) n ON n.category_id = c.id
-ORDER BY c.parent_id NULLS FIRST, c.position, c.name, c.id`
+ORDER BY c.parent_id ASC, c.position, c.name, c.id`
 
 // categoryRow 是分类查询的中间形态。
 type categoryRow struct {
@@ -826,47 +823,60 @@ func (s *Store) GetTag(ctx context.Context, slug string) (*taxonomy.Tag, error) 
 
 // ArchivesByMonth 返回按月归档，新的在前。
 func (s *Store) ArchivesByMonth(ctx context.Context) ([]ArchiveEntry, error) {
-	const sqlText = `
-SELECT EXTRACT(YEAR FROM p.published_at AT TIME ZONE ?)::int AS year,
-       EXTRACT(MONTH FROM p.published_at AT TIME ZONE ?)::int AS month,
-       count(*) AS total
-FROM posts AS p
-WHERE ` + publicFilter + ` AND p.type = 'post' AND p.published_at IS NOT NULL
-GROUP BY year, month ORDER BY year DESC, month DESC`
-	tz := s.location(ctx).String()
-	return s.archives(ctx, sqlText, true, tz, tz)
+	return s.archives(ctx, true)
 }
 
 // ArchivesByYear 返回按年归档，新的在前。
 func (s *Store) ArchivesByYear(ctx context.Context) ([]ArchiveEntry, error) {
-	const sqlText = `
-SELECT EXTRACT(YEAR FROM p.published_at AT TIME ZONE ?)::int AS year, 0 AS month, count(*) AS total
-FROM posts AS p
-WHERE ` + publicFilter + ` AND p.type = 'post' AND p.published_at IS NOT NULL
-GROUP BY year ORDER BY year DESC`
-	return s.archives(ctx, sqlText, false, s.location(ctx).String())
+	return s.archives(ctx, false)
 }
 
-// archives 执行归档统计查询。
-func (s *Store) archives(ctx context.Context, sqlText string, withMonth bool, args ...any) ([]ArchiveEntry, error) {
-	var rows []struct {
-		Year  int `bun:"year"`
-		Month int `bun:"month"`
-		Total int `bun:"total"`
-	}
-	if err := s.db.NewRaw(sqlText, args...).Scan(ctx, &rows); err != nil {
+// archives 取回已发布文章的发布时刻，并在 Go 侧按站点时区归档统计。
+//
+// 不在 SQL 里调用 CONVERT_TZ：Windows 与精简容器镜像默认不装载 mysql.time_zone_name，
+// 传 IANA 时区名会静默返回 NULL；Go 侧按 time.Location 聚合同时支持全部夏令时区。
+func (s *Store) archives(ctx context.Context, withMonth bool) ([]ArchiveEntry, error) {
+	const sqlText = `SELECT p.published_at FROM posts AS p
+WHERE ` + publicFilter + ` AND p.type = 'post' AND p.published_at IS NOT NULL
+ORDER BY p.published_at DESC`
+
+	var times []time.Time
+	if err := s.db.NewRaw(sqlText).Scan(ctx, &times); err != nil {
 		return nil, fmt.Errorf("统计归档: %w", err)
 	}
-	out := make([]ArchiveEntry, 0, len(rows))
-	for _, r := range rows {
-		entry := ArchiveEntry{Year: r.Year, Count: r.Total}
+
+	loc := s.location(ctx)
+	type bucketKey struct{ year, month int }
+	counts := make(map[bucketKey]int)
+	keys := make([]bucketKey, 0)
+	for _, ts := range times {
+		local := ts.In(loc)
+		k := bucketKey{year: local.Year()}
 		if withMonth {
-			entry.Month = r.Month
-			entry.Label = strconv.Itoa(r.Year) + " 年 " + strconv.Itoa(r.Month) + " 月"
-			entry.URL = PathArchives + strconv.Itoa(r.Year) + "/" + twoDigits(r.Month)
+			k.month = int(local.Month())
+		}
+		if _, exists := counts[k]; !exists {
+			keys = append(keys, k)
+		}
+		counts[k]++
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].year != keys[j].year {
+			return keys[i].year > keys[j].year
+		}
+		return keys[i].month > keys[j].month
+	})
+
+	out := make([]ArchiveEntry, 0, len(keys))
+	for _, k := range keys {
+		entry := ArchiveEntry{Year: k.year, Count: counts[k]}
+		if withMonth {
+			entry.Month = k.month
+			entry.Label = strconv.Itoa(k.year) + " 年 " + strconv.Itoa(k.month) + " 月"
+			entry.URL = PathArchives + strconv.Itoa(k.year) + "/" + twoDigits(k.month)
 		} else {
-			entry.Label = strconv.Itoa(r.Year) + " 年"
-			entry.URL = PathArchives + strconv.Itoa(r.Year)
+			entry.Label = strconv.Itoa(k.year) + " 年"
+			entry.URL = PathArchives + strconv.Itoa(k.year)
 		}
 		out = append(out, entry)
 	}
@@ -894,7 +904,7 @@ func (s *Store) Menu(ctx context.Context, slug string) ([]MenuItemView, error) {
 SELECT mi.id, mi.parent_id, mi.position, mi.label, mi.type, mi.target_id, mi.url, mi.target, mi.rel
 FROM menu_items mi JOIN menus mn ON mn.id = mi.menu_id
 WHERE mn.slug = ? AND mi.visible
-ORDER BY mi.parent_id NULLS FIRST, mi.position, mi.id`
+ORDER BY mi.parent_id ASC, mi.position, mi.id`
 
 	rows := []menuRow{}
 	if err := s.db.NewRaw(sqlText, slug).Scan(ctx, &rows); err != nil {

@@ -3,8 +3,8 @@
 // 两条关键设计：
 //
 //  1. 启动自动迁移必须带锁。多实例同时启动时，无锁会让两个进程
-//     并发执行同一批 DDL，轻则报错、重则留下半成品 schema。这里用 PostgreSQL 的
-//     会话级 advisory lock 做互斥：拿不到锁的实例等待，而不是跳过迁移（跳过会让
+//     并发执行同一批 DDL，轻则报错、重则留下半成品 schema。这里用 MySQL / MariaDB 的
+//     会话级 GET_LOCK 做互斥：拿不到锁的实例等待，而不是跳过迁移（跳过会让
 //     实例在旧 schema 上运行，问题更隐蔽）。
 //  2. 核心与每个模块是独立的迁移来源，各有自己的版本表。插件生态里不可能协调
 //     全局唯一的迁移编号，模块只需在自己的序列内递增。
@@ -14,7 +14,9 @@ package migrate
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,19 +28,18 @@ import (
 	"github.com/pressly/goose/v3"
 )
 
-// advisoryLockID 是迁移互斥锁的标识，取自 "lumo.migrate" 的任意稳定常量。
-// 同一实例内所有 Lumo 进程共用它，故不可与其他项目冲突——取值刻意选得足够特异。
-const advisoryLockID int64 = 0x4C554D4F4D4947 // "LUMOMIG"
+// lockPrefix 是迁移互斥锁名的前缀，拼接当前库名以避免同实例多库互相阻塞。
+const lockPrefix = "lumo.migrate."
 
 // CoreName 是核心迁移来源的名称。
 //
-// 它的版本表沿用 goose 默认名 goose_db_version，以兼容阶段 1、2 已迁移过的库。
+// 它的版本表沿用 goose 默认名 goose_db_version。
 const CoreName = "core"
 
 // DefaultLockTimeout 是未显式配置时等待迁移锁的上限。
 //
 // 等待是必要语义（多实例并发迁移必须串行），但必须有上限：数据库黑洞或
-// 遗留会话会让 pg_advisory_lock 永久挂起，进而卡死整个启动流程。
+// 遗留会话会让 GET_LOCK 永久挂起，进而卡死整个启动流程。
 const DefaultLockTimeout = 2 * time.Minute
 
 const (
@@ -72,7 +73,7 @@ type Migrator struct {
 	sources     []Source
 	logger      *slog.Logger
 	lockTimeout time.Duration
-	// lockDB 是仅用于持有 advisory lock 的独立连接池，可为 nil（表示与迁移共用主池）。
+	// lockDB 是仅用于持有迁移锁的独立连接池，可为 nil（表示与迁移共用主池）。
 	lockDB *sql.DB
 }
 
@@ -88,7 +89,7 @@ func WithLockTimeout(d time.Duration) Option {
 	}
 }
 
-// WithLockDB 指定一个仅用于持有迁移 advisory lock 的独立连接池（容量 1 即可）。
+// WithLockDB 指定一个仅用于持有迁移锁的独立连接池（容量 1 即可）。
 //
 // goose 的 Provider 只接受 *sql.DB，无法让锁与迁移共用同一条会话；锁与迁移
 // 若从同一池取连接，池容量为 1 时会互相等待。独立池把两者彻底隔开，
@@ -266,7 +267,7 @@ func (m *Migrator) Version(ctx context.Context, source string) (int64, error) {
 // provider 为来源构造 goose Provider。Provider 不持有连接，无需关闭；
 // 切勿调用其 Close——那会关掉共享的连接池。
 func (m *Migrator) provider(src Source) (*goose.Provider, error) {
-	provider, err := goose.NewProvider(goose.DialectPostgres, m.db, src.FS,
+	provider, err := goose.NewProvider(goose.DialectMySQL, m.db, src.FS,
 		goose.WithTableName(TableName(src.Name)))
 	if err != nil {
 		if errors.Is(err, goose.ErrNoMigrations) {
@@ -290,11 +291,22 @@ func (m *Migrator) find(name string) (Source, error) {
 	return Source{}, fmt.Errorf("migrate: 未知的迁移来源 %q（可用：%s）", name, strings.Join(m.Sources(), ", "))
 }
 
-// withLock 在持有 advisory lock 的独占连接上执行 fn。
+// migrationLockName 生成不超过 64 字符的 MySQL GET_LOCK 锁名。
+func migrationLockName(ctx context.Context, conn *sql.Conn) string {
+	var dbName sql.NullString
+	_ = conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&dbName)
+	name := lockPrefix + dbName.String
+	if len(name) <= 64 {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return lockPrefix + hex.EncodeToString(sum[:16])
+}
+
+// withLock 在持有会话级 GET_LOCK 的独占连接上执行 fn。
 //
-// 用 pg_advisory_lock 而非 pg_try_advisory_lock：拿不到锁时应当等待其他实例
-// 完成迁移，而不是放弃后在旧 schema 上启动。等待上限由 lockTimeout 控制：
-// 超时返回明确错误，绝不无限挂起。
+// 每次以 1 秒超时尝试 GET_LOCK 并循环，既能持续等待其他实例完成迁移，
+// 又能及时响应 ctx 取消，超时则返回明确错误。
 func (m *Migrator) withLock(ctx context.Context, fn func() error) error {
 	// 锁等待单独计时：迁移本身仍用原始 ctx，不受该期限限制。
 	lockCtx, cancel := context.WithTimeout(ctx, m.lockTimeout)
@@ -306,29 +318,48 @@ func (m *Migrator) withLock(ctx context.Context, fn func() error) error {
 	}
 	defer release()
 
+	lockName := migrationLockName(lockCtx, conn)
 	if m.logger != nil {
-		m.logger.Debug("正在获取迁移锁", slog.Int64("lockId", advisoryLockID))
+		m.logger.Debug("正在获取迁移锁", slog.String("lockName", lockName))
 	}
+
 	start := time.Now()
-	if _, err := conn.ExecContext(lockCtx, "SELECT pg_advisory_lock($1)", advisoryLockID); err != nil {
-		// 父 ctx 自身取消/到期不算锁超时，原样报出，避免错误归因。
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return fmt.Errorf(
-				"等待迁移锁超时（%s）：可能有其他实例正在迁移；如确认没有，请检查数据库连接或调大 LUMO_DATABASE_MIGRATION_LOCK_TIMEOUT",
-				m.lockTimeout)
+	for {
+		var got sql.NullInt64
+		err := conn.QueryRowContext(lockCtx, "SELECT GET_LOCK(?, 1)", lockName).Scan(&got)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return fmt.Errorf(
+					"等待迁移锁超时（%s）：可能有其他实例正在迁移；如确认没有，请检查数据库连接或调大 LUMO_DATABASE_MIGRATION_LOCK_TIMEOUT",
+					m.lockTimeout)
+			}
+			return fmt.Errorf("获取迁移锁: %w", err)
 		}
-		return fmt.Errorf("获取迁移锁: %w", err)
+		if got.Valid && got.Int64 == 1 {
+			break
+		}
+		if !got.Valid {
+			return errors.New("获取迁移锁失败：数据库返回空状态")
+		}
+		if lockCtx.Err() != nil {
+			if ctx.Err() == nil {
+				return fmt.Errorf(
+					"等待迁移锁超时（%s）：可能有其他实例正在迁移；如确认没有，请检查数据库连接或调大 LUMO_DATABASE_MIGRATION_LOCK_TIMEOUT",
+					m.lockTimeout)
+			}
+			return fmt.Errorf("获取迁移锁: %w", ctx.Err())
+		}
 	}
+
 	if waited := time.Since(start); waited > time.Second && m.logger != nil {
 		m.logger.Info("等待其他实例完成迁移", slog.Duration("waited", waited))
 	}
 
 	defer func() {
-		// 解锁用独立的 context：即使 ctx 已取消，锁也必须释放，
-		// 否则该锁会一直挂到连接断开，阻塞后续所有实例启动。
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", advisoryLockID); err != nil {
+		// 解锁用独立的 context：即使 ctx 已取消，锁也必须释放。
+		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer unlockCancel()
+		if _, err := conn.ExecContext(unlockCtx, "SELECT RELEASE_LOCK(?)", lockName); err != nil {
 			if m.logger != nil {
 				m.logger.Error("释放迁移锁失败", slog.Any("error", err))
 			}
@@ -338,10 +369,10 @@ func (m *Migrator) withLock(ctx context.Context, fn func() error) error {
 	return fn()
 }
 
-// lockConn 取一条用于持有 advisory lock 的连接，并返回释放函数。
+// lockConn 取一条用于持有迁移锁的连接，并返回释放函数。
 //
 // 配置了独立锁池时直接用锁池。否则退回主池，并在主池容量 < 2 时临时把上限
-// 提到 2：advisory lock 会一直占住连接直到解锁，容量为 1 时 goose 再也取不到
+// 提到 2：GET_LOCK 会一直占住连接直到解锁，容量为 1 时 goose 再也取不到
 // 连接，迁移会永久等待。临时提高只影响本次迁移，结束后恢复原值。
 func (m *Migrator) lockConn(ctx context.Context) (*sql.Conn, func(), error) {
 	if m.lockDB != nil {

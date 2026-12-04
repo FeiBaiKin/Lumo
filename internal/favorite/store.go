@@ -55,12 +55,12 @@ func NewStore(db *bun.DB) *Store { return &Store{db: db} }
 // Add 收藏一篇内容，返回本次是否真的新增了记录。
 //
 // 幂等：已收藏时什么都不做并返回 false，而不是报「已存在」。
-// 判重交给唯一约束（ON CONFLICT DO NOTHING）而不是先查后插——
+// 判重交给唯一约束（INSERT IGNORE）而不是先查后插——
 // 用户连点两下发出的两个请求之间没有空隙可钻，而先查后插有。
 func (s *Store) Add(ctx context.Context, userID, postID int64) (bool, error) {
 	row := &Favorite{UserID: userID, PostID: postID, CreatedAt: time.Now()}
 	res, err := s.db.NewInsert().Model(row).
-		On("CONFLICT (user_id, post_id) DO NOTHING").
+		Ignore().
 		Exec(ctx)
 	if err != nil {
 		return false, fmt.Errorf("收藏内容: %w", err)

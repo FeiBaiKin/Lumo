@@ -18,7 +18,7 @@
 - **访客账户**：可选开放注册，邮箱验证 / 找回密码 / 账户页、收藏与「我的收藏」；表单全部原生提交，**关掉 JavaScript 也能用**
 - **内容安全**：正文按权限净化（`content:unsafe_html` 默认仅管理员），评论一律转义后有限富化
 - **附件**：本地 / S3 兼容存储、WebP 多档缩略图、EXIF 方向纠正、扩展名白名单 + 内容嗅探双向印证
-- **全文搜索**：Go 侧二元组分词 + PostgreSQL `tsvector`，不依赖任何数据库扩展
+- **全文搜索**：Go 侧二元组分词 + MySQL / MariaDB `FULLTEXT`，不依赖任何数据库插件或自定义配置
 - **SEO**：`robots.txt` / `sitemap.xml` / `feed.xml` / `atom.xml` + canonical / OpenGraph / JSON-LD
 - **插件系统**：zip 上传即装，能力逐项写进清单、**启用时列给站长确认**；后端是编译成 WebAssembly 的 Go 代码，跑在 [wazero](https://wazero.io) 沙箱里。订阅钩子、声明自己的数据、提供接口、往前台与后台加东西，插件之间可以声明依赖
 - **安装与运维**：没配数据库时启动即进入浏览器安装向导；后台可查看、筛选、下载运行日志
@@ -34,7 +34,7 @@
 |---|---|
 | Go | 1.26+ |
 | Node.js | 24+ |
-| PostgreSQL | 17+ |
+| MySQL / MariaDB | MySQL 8.0+ 或 MariaDB 10.6+ |
 
 开发还需 [Task](https://taskfile.dev)：`go install github.com/go-task/task/v3/cmd/task@latest`
 
@@ -48,7 +48,7 @@ cd Lumo
 task all
 
 # 配置数据库（口令只走环境变量，不写入配置文件）
-export LUMO_DATABASE_DSN="postgres://user:password@127.0.0.1:5432/lumo?sslmode=disable"
+export LUMO_DATABASE_DSN="mysql://user:password@127.0.0.1:3306/lumo?tls=false"
 
 # 启动（首次启动自动执行迁移）
 ./lumo serve
@@ -95,12 +95,12 @@ tar -xzf ../lumo_<版本>_linux_amd64.tar.gz   # 包里没有外层目录，解�
 
 ## Docker 部署
 
-`deploy/` 下是整套部署文件：多阶段构建的 `Dockerfile`、含 PostgreSQL 17 的
+`deploy/` 下是整套部署文件：多阶段构建的 `Dockerfile`、含 MariaDB 11 LTS 的
 `docker-compose.yml`，以及环境变量样板 `.env.example`。
 
 ```bash
 cd deploy
-cp .env.example .env          # 至少要填 POSTGRES_PASSWORD
+cp .env.example .env          # 至少要填 MARIADB_PASSWORD 与 MARIADB_ROOT_PASSWORD
 docker compose up -d
 
 # 创建初始管理员。必须带 -it：口令从终端读取且不回显，没有 TTY 时命令会直接失败
@@ -116,17 +116,17 @@ docker compose exec -it lumo /lumo admin create-user -username admin -email you@
 | 默认 | 为什么 |
 |---|---|
 | 端口只绑 `127.0.0.1:8080` | TLS 交给前面的反向代理；要直接对外，改 `.env` 里的 `LUMO_BIND` |
-| PostgreSQL 不映射端口 | 它只需被同一 compose 网络内的应用访问 |
-| `POSTGRES_PASSWORD` 无默认值 | 没填就让 compose 当场报错，而不是用弱口令把库跑起来 |
+| MariaDB 不映射端口 | 它只需被同一 compose 网络内的应用访问 |
+| `MARIADB_PASSWORD` 无默认值 | 没填就让 compose 当场报错，而不是用弱口令把库跑起来 |
 | `LUMO_SECURE_COOKIES=false` | 纯 HTTP 下开它会让登录「成功后立刻失效」；**上了 HTTPS 必须改成 true** |
 | `LUMO_TRUSTED_PROXIES` 为空 | 不采信任何 `X-Forwarded-For`，避免客户端伪造来源 IP |
 
 **数据分两处**：应用文件（上传、主题、插件）在 `lumodata` 卷（容器内 `/data`），
-数据库在 `pgdata` 卷。删容器不丢，删卷才丢。
+数据库在 `dbdata` 卷。删容器不丢，删卷才丢。
 
-**数据库口令含特殊字符（`@ : / ? # %` 等）时要分开填两个变量**：`POSTGRES_PASSWORD` 保持
+**数据库口令含特殊字符（`@ : / ? # %` 等）时要分开填两个变量**：`MARIADB_PASSWORD` 保持
 原始口令，`LUMO_DATABASE_DSN` 单独填**只对口令段做百分号编码**的完整 URL——
-把编码后的串填进 `POSTGRES_PASSWORD` 会让首次部署必然失败，`deploy/.env.example` 有对照示例。
+把编码后的串填进 `MARIADB_PASSWORD` 会让首次部署必然失败，`deploy/.env.example` 有对照示例。
 
 运行镜像是 distroless，**没有 shell**：排障靠 `docker compose logs`；容器内无法做 HEALTHCHECK，
 探活从外部请求 `/healthz`（进程存活）或 `/readyz`（额外探测数据库，可用于负载均衡摘流）。
@@ -141,9 +141,9 @@ docker compose exec -it lumo /lumo admin create-user -username admin -email you@
 应用不会往里写东西。以下命令都在 `deploy/` 下执行。
 
 ```bash
-# 数据库逻辑备份（自定义格式；-T 关掉 TTY 才能重定向到宿主机文件）
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' \
-  > lumo-db-$(date +%Y%m%d-%H%M%S).dump
+# 数据库逻辑备份（-T 关掉 TTY 才能重定向到宿主机文件）
+docker compose exec -T mariadb sh -c 'mariadb-dump -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" --single-transaction "$MARIADB_DATABASE"' \
+  > lumo-db-$(date +%Y%m%d-%H%M%S).sql
 
 # 应用文件（uploads / themes / plugins 就是需要备份的全部内容；distroless 没有 tar，借 alpine）
 docker run --rm -v lumo_lumodata:/data:ro -v "$PWD":/backup alpine:3 \
@@ -152,11 +152,11 @@ docker run --rm -v lumo_lumodata:/data:ro -v "$PWD":/backup alpine:3 \
 
 库与上传文件分属两处存储，要让两者落在同一时点，先 `docker compose stop lumo` 再做整套备份。
 
-**恢复**（先停应用）：删库重建而不是只加 `--clean`（`--clean` 清不掉上一版新建的表）——
+**恢复**（先停应用）：删库重建以确保清掉旧表——
 
 ```bash
-docker compose exec -T postgres sh -c 'dropdb --force -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
-docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < lumo-db.dump
+docker compose exec -T mariadb sh -c 'mariadb -u root -p"$MARIADB_ROOT_PASSWORD" -e "DROP DATABASE IF EXISTS \`$MARIADB_DATABASE\`; CREATE DATABASE \`$MARIADB_DATABASE\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"'
+docker compose exec -T mariadb sh -c 'mariadb -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE"' < lumo-db.sql
 # 卷：清掉旧内容解开归档后，必须把属主改回 nonroot(65532)，否则文件写不进去
 docker run --rm -v lumo_lumodata:/data -v "$PWD":/backup alpine:3 \
   sh -c 'rm -rf /data/uploads /data/themes /data/plugins && tar xzf /backup/lumodata-*.tar.gz -C /data && chown -R 65532:65532 /data/uploads /data/themes /data/plugins'
@@ -444,7 +444,7 @@ internal/
   update/          在线升级：查 GitHub Releases、校验下载、备份替换与自重启
   form/            声明式表单 DSL：设置分组的 Go 侧声明与 settings.yaml 反解
   extension/       Extension 平面的通用 CRUD：插件声明的自定义数据模型
-  search/          全文搜索：Go 侧二元组分词 + tsvector 索引与后台对账
+  search/          全文搜索：Go 侧二元组分词 + FULLTEXT 索引与后台对账
   theme/           主题系统：模板引擎、主题包、前台路由、主题设置
     builtin/ink/   内置默认主题「墨」，go:embed 进二进制，同时是所有主题的回退
 migrations/        核心 goose SQL 迁移

@@ -29,7 +29,7 @@ import (
 
 // 连接串的默认取值，与 config.example.yaml 的示例保持一致。
 const (
-	defaultPort    = 5432
+	defaultPort    = 3306
 	defaultSSLMode = "disable"
 	probeTimeout   = 20 * time.Second
 	stepLabelDB    = "连接数据库"
@@ -67,7 +67,7 @@ func WrapBadRequest(err error) error {
 type DatabaseInput struct {
 	DSN      string `json:"dsn,omitempty" doc:"完整连接串；填了就忽略下面各项"`
 	Host     string `json:"host,omitempty" doc:"主机地址，例如 127.0.0.1"`
-	Port     int    `json:"port,omitempty" doc:"端口，默认 5432" minimum:"1" maximum:"65535"`
+	Port     int    `json:"port,omitempty" doc:"端口，默认 3306" minimum:"1" maximum:"65535"`
 	User     string `json:"user,omitempty" doc:"用户名"`
 	Password string `json:"password,omitempty" doc:"口令"`
 	Name     string `json:"name,omitempty" doc:"数据库名"`
@@ -431,11 +431,11 @@ func buildDSN(in DatabaseInput) (string, error) {
 	}
 
 	u := &url.URL{
-		Scheme:   "postgres",
+		Scheme:   "mysql",
 		User:     url.UserPassword(user, in.Password),
 		Host:     net.JoinHostPort(host, strconv.Itoa(port)),
 		Path:     "/" + name,
-		RawQuery: url.Values{"sslmode": {mode}}.Encode(),
+		RawQuery: url.Values{"tls": {database.MapSSLModeToTLS(mode)}}.Encode(),
 	}
 	dsn := u.String()
 	if err := validateDSN(dsn); err != nil {
@@ -469,7 +469,7 @@ func openDB(ctx context.Context, cfg config.DatabaseConfig, dsn string) (*databa
 func probeInfo(ctx context.Context, db *database.DB) (*DatabaseInfo, error) {
 	var info DatabaseInfo
 	row := db.SQLDB().QueryRowContext(ctx,
-		`select version(), current_database(), current_user, current_setting('server_encoding')`)
+		`SELECT VERSION(), DATABASE(), CURRENT_USER(), @@character_set_database`)
 	if err := row.Scan(&info.ServerVersion, &info.Database, &info.User, &info.Encoding); err != nil {
 		return nil, err
 	}
@@ -478,12 +478,13 @@ func probeInfo(ctx context.Context, db *database.DB) (*DatabaseInfo, error) {
 	// 站长需要知道自己正在接管一个已有站点。没有该表则记 -1。
 	var exists bool
 	if err := db.SQLDB().QueryRowContext(ctx,
-		`select to_regclass('public.users') is not null`).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'users')`).
+		Scan(&exists); err != nil {
 		return nil, err
 	}
 	info.ExistingUsers = -1
 	if exists {
-		if err := db.SQLDB().QueryRowContext(ctx, `select count(*) from users`).Scan(&info.ExistingUsers); err != nil {
+		if err := db.SQLDB().QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&info.ExistingUsers); err != nil {
 			return nil, err
 		}
 	}

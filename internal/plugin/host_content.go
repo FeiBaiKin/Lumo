@@ -123,7 +123,7 @@ func hostPostsList(ctx context.Context, m *Module, _ *Loaded, args json.RawMessa
 		return nil, fmt.Errorf("status 只能是 published、draft、scheduled 或 any，实际 %q", in.Status)
 	}
 	if s := strings.TrimSpace(in.Search); s != "" {
-		q = q.Where("title ILIKE ? ESCAPE '\\'", "%"+escapeLike(s)+"%")
+		q = q.Where("LOWER(title) LIKE ? ESCAPE '\\\\'", "%"+escapeLike(strings.ToLower(s))+"%")
 	}
 	total, err := q.OrderExpr("COALESCE(published_at, updated_at) DESC, id DESC").
 		Limit(pageLimit(in.Limit)).Offset(max(in.Offset, 0)).ScanAndCount(ctx, &rows)

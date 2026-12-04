@@ -1,7 +1,7 @@
 // Package search 提供全文搜索。
 //
-// 切词在 Go 侧完成（中日韩按二元组，见 tokenize.go），结果存进独立的 post_search 表，
-// 检索走 GIN 索引——全程不依赖任何 PostgreSQL 扩展，装机即用。
+// 切词在 Go 侧完成（中日韩按二元组并加短前缀，见 tokenize.go），结果存进独立的 post_search 表，
+// 检索走 InnoDB FULLTEXT 索引——全程不依赖任何数据库插件或自定义配置，装机即用。
 //
 // 索引由后台对账维护：按 posts.updated_at 找出落后的行重建，不在内容模块的写路径上挂钩子。
 // 对外只暴露 Searcher 接口，将来换成 meilisearch 一类外部引擎时调用方不动。

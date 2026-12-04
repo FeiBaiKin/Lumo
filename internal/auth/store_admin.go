@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -82,8 +83,8 @@ func (s *Store) PageUsers(ctx context.Context, filter UserFilter, params api.Pag
 		q = q.Where("u.email_verified_at IS NULL")
 	}
 	if text := strings.TrimSpace(filter.Q); text != "" {
-		pattern := "%" + escapeLike(text) + "%"
-		q = q.Where("(u.username ILIKE ? OR u.email ILIKE ? OR u.display_name ILIKE ?)",
+		pattern := "%" + escapeLike(strings.ToLower(text)) + "%"
+		q = q.Where("(LOWER(u.username) LIKE ? ESCAPE '\\\\' OR LOWER(u.email) LIKE ? ESCAPE '\\\\' OR LOWER(u.display_name) LIKE ? ESCAPE '\\\\')",
 			pattern, pattern, pattern)
 	}
 
@@ -163,7 +164,7 @@ func (s *Store) UpdateUserProfile(ctx context.Context, userID int64, email, disp
 		Set("display_name = ?", strings.TrimSpace(displayName)).
 		Set("avatar_url = ?", strings.TrimSpace(avatarURL)).
 		Set("bio = ?", strings.TrimSpace(bio)).
-		Set("updated_at = now()").
+		Set("updated_at = NOW(6)").
 		Where("id = ?", userID).
 		Exec(ctx)
 	if err != nil {
@@ -199,7 +200,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 		}
 		res, err := tx.NewDelete().Model((*User)(nil)).Where("id = ?", id).Exec(ctx)
 		if err != nil {
-			if v, ok := asConstraintViolation(err); ok && v.Code == "23503" {
+			if v, ok := asConstraintViolation(err); ok && v.Code == database.CodeForeignKeyViolation {
 				return fmt.Errorf("%w：该用户仍有内容，请改为停用", ErrUserHasContent)
 			}
 			return fmt.Errorf("删除用户: %w", err)
@@ -226,7 +227,7 @@ func (s *Store) CreateRole(ctx context.Context, role *Role) error {
 	if role.Permissions == nil {
 		role.Permissions = []perm.Permission{}
 	}
-	if _, err := s.db.NewInsert().Model(role).Returning("*").Exec(ctx); err != nil {
+	if _, err := s.db.NewInsert().Model(role).Exec(ctx); err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: 角色名已被占用", ErrDuplicate)
 		}
@@ -250,11 +251,15 @@ func (s *Store) UpdateRole(ctx context.Context, roleID int64, label, description
 	if permissions == nil {
 		permissions = []perm.Permission{}
 	}
+	rawPerms, err := json.Marshal(permissions)
+	if err != nil {
+		return fmt.Errorf("编码角色权限: %w", err)
+	}
 	res, err := s.db.NewUpdate().Model((*Role)(nil)).
 		Set("label = ?", strings.TrimSpace(label)).
 		Set("description = ?", strings.TrimSpace(description)).
-		Set("permissions = ?", permissions).
-		Set("updated_at = now()").
+		Set("permissions = ?", string(rawPerms)).
+		Set("updated_at = NOW(6)").
 		Where("id = ?", roleID).
 		Exec(ctx)
 	if err != nil {
@@ -281,11 +286,15 @@ func (s *Store) ResetRole(ctx context.Context, roleID int64) error {
 		return ErrRoleNotBuiltin
 	}
 	meta := perm.BuiltinRoleMeta[current.Name]
+	rawDefaults, err := json.Marshal(defaults)
+	if err != nil {
+		return fmt.Errorf("编码默认角色权限: %w", err)
+	}
 	res, err := s.db.NewUpdate().Model((*Role)(nil)).
 		Set("label = ?", meta.Label).
 		Set("description = ?", meta.Description).
-		Set("permissions = ?", defaults).
-		Set("updated_at = now()").
+		Set("permissions = ?", string(rawDefaults)).
+		Set("updated_at = NOW(6)").
 		Where("id = ?", roleID).
 		Exec(ctx)
 	if err != nil {

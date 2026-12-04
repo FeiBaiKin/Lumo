@@ -1,7 +1,7 @@
-# Lumo 生产部署：应用 + PostgreSQL 17。
+# Lumo 生产部署：应用 + MariaDB 11 LTS（同时兼容 MySQL 8.0+）。
 #
 #   cd deploy
-#   cp .env.example .env      # 然后把 POSTGRES_PASSWORD 填上
+#   cp .env.example .env      # 然后把 MARIADB_PASSWORD 与 MARIADB_ROOT_PASSWORD 填上
 #   docker compose up -d
 #
 # 口令含 @ : / ? # % 等特殊字符时还需填 LUMO_DATABASE_DSN（见 .env.example）。
@@ -17,29 +17,31 @@
 name: lumo
 
 services:
-  postgres:
-    image: postgres:17-alpine
+  mariadb:
+    image: mariadb:11
     restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-lumo}
-      POSTGRES_USER: ${POSTGRES_USER:-lumo}
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-lumo}
+      MARIADB_USER: ${MARIADB_USER:-lumo}
       # 刻意不给默认值：没填就让 compose 当场报错退出，
       # 而不是用一个人人都知道的弱口令把数据库跑起来。
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请先在 deploy/.env 中设置 POSTGRES_PASSWORD}
-      # 只在首次初始化数据目录时生效，之后改它不会动已有的库。
-      POSTGRES_INITDB_ARGS: "--encoding=UTF8"
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?请先在 deploy/.env 中设置 MARIADB_PASSWORD}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?请先在 deploy/.env 中设置 MARIADB_ROOT_PASSWORD}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - dbdata:/var/lib/mysql
     healthcheck:
-      # lumo 靠 depends_on 等这条变绿。首次启动 PG 要建库建角色，
+      # lumo 靠 depends_on 等这条变绿。首次启动 MariaDB 要建库建账号，
       # 没有它应用会在库还没准备好时连接失败并退出。
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lumo} -d ${POSTGRES_DB:-lumo}"]
+      test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 30s
     # 刻意不映射端口：数据库只在 compose 内部网络里被应用访问。
-    # 要用 psql 连它：docker compose exec postgres psql -U lumo -d lumo
+    # 要用 mariadb 客户端连它：docker compose exec mariadb mariadb -u lumo -p lumo
 
   lumo:
     image: ghcr.io/feibaikin/lumo:latest
@@ -57,18 +59,18 @@ services:
     # 若调大 LUMO_SHUTDOWN_TIMEOUT，这里需同步调大（至少 2×该值 + 余量）。
     stop_grace_period: 40s
     depends_on:
-      postgres:
+      mariadb:
         condition: service_healthy
     environment:
       # DSN 只走环境变量，口令一律不进配置文件。
       #
-      # 口令分两个变量保存：POSTGRES_PASSWORD 是原始口令，原样交给 PostgreSQL
+      # 口令分两个变量保存：MARIADB_PASSWORD 是原始口令，原样交给 MariaDB
       # 初始化；LUMO_DATABASE_DSN 是应用用的完整 URL，其中的口令段必须百分号
       # 编码。不填 LUMO_DATABASE_DSN 时按组件拼默认值，仅适用于字母、数字等
       # URL 安全口令（快速开始路径）；含 @ : / ? # % 时必须单独提供 DSN，
       # 否则库保存的是编码后的串、客户端却用解码值，首次部署就连不上。
       # 详见 .env.example。
-      LUMO_DATABASE_DSN: ${LUMO_DATABASE_DSN:-postgres://${POSTGRES_USER:-lumo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lumo}?sslmode=disable}
+      LUMO_DATABASE_DSN: ${LUMO_DATABASE_DSN:-mysql://${MARIADB_USER:-lumo}:${MARIADB_PASSWORD}@mariadb:3306/${MARIADB_DATABASE:-lumo}?tls=false}
       # 站点对外地址，用于 canonical / sitemap / 订阅源的绝对链接。
       # 留空时 sitemap 与订阅源明确返回 503，而不是产出相对地址。
       LUMO_EXTERNAL_URL: ${LUMO_EXTERNAL_URL:-}
@@ -108,5 +110,5 @@ services:
     # 需要探活时从外部请求 /healthz（进程存活）或 /readyz（额外探测数据库，可用于摘流）。
 
 volumes:
-  pgdata:
+  dbdata:
   lumodata:

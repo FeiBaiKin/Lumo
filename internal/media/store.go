@@ -57,7 +57,7 @@ func (s *Store) Page(ctx context.Context, filter Filter, params api.PageParams) 
 		q = q.Where("m.uploader_id = ?", filter.UploaderID)
 	}
 	if text := strings.TrimSpace(filter.Q); text != "" {
-		q = q.Where("m.original_name ILIKE ?", "%"+escapeLike(text)+"%")
+		q = q.Where("LOWER(m.original_name) LIKE ? ESCAPE '\\\\'", "%"+escapeLike(strings.ToLower(text))+"%")
 	}
 
 	total, err := q.Limit(params.Limit()).Offset(params.Offset()).ScanAndCount(ctx)
@@ -91,7 +91,7 @@ func (s *Store) Create(ctx context.Context, m *Media) error {
 	if m.Thumbnails == nil {
 		m.Thumbnails = []Thumbnail{}
 	}
-	if _, err := s.db.NewInsert().Model(m).Returning("*").Exec(ctx); err != nil {
+	if _, err := s.db.NewInsert().Model(m).Exec(ctx); err != nil {
 		return translate(fmt.Errorf("创建附件: %w", err))
 	}
 	return nil
@@ -203,5 +203,5 @@ func requireOneRow(res sql.Result) error {
 
 // escapeLike 转义 LIKE 模式中的通配符，让用户输入按字面匹配。
 func escapeLike(s string) string {
-	return strings.NewReplacer(`\`, `\`, `%`, `\%`, `_`, `\_`).Replace(s)
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }

@@ -232,7 +232,7 @@ export function AboutPage() {
           <CardBody className="flex flex-col gap-2 text-sm text-ink-muted">
             <p className="flex items-start gap-2">
               <Server aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-              Go 单一静态二进制，PostgreSQL 数据库；后台界面经 go:embed
+              Go 单一静态二进制，MySQL / MariaDB 数据库；后台界面经 go:embed
               编译进同一份二进制。
             </p>
             <p className="flex items-start gap-2">

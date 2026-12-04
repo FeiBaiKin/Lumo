@@ -78,7 +78,8 @@ type StepKey = (typeof STEPS)[number]["key"];
 
 /** 每一步的一句话说明：讲清为什么需要它，而不是重复标题。 */
 const STEP_INTRO: Record<StepKey, string> = {
-  database: "Lumo 需要一个 PostgreSQL 数据库，内容、设置与账号都存在里面。",
+  database:
+    "Lumo 需要一个 MySQL 或 MariaDB 数据库，内容、设置与账号都存在里面。",
   site: "站点名称会出现在页头与浏览器标签上，对外地址用于生成分享链接与站点地图。",
   admin: "这个账号拥有全部权限，是站点唯一的入口，请务必记住口令。",
   apply: "确认下面的信息，安装会建表、创建管理员并保存配置。",
@@ -97,9 +98,9 @@ export function InstallPage() {
   const [dbMode, setDbMode] = useState<"fields" | "dsn">("fields");
   const [db, setDb] = useState<DatabaseStepValue>({
     host: "127.0.0.1",
-    port: "5432",
+    port: "3306",
     name: "lumo",
-    user: "postgres",
+    user: "root",
     password: "",
     sslMode: "disable",
     dsn: "",
@@ -555,7 +556,7 @@ function DatabaseStep({
             id="dsn"
             value={value.dsn}
             onChange={(e) => set({ dsn: e.target.value })}
-            placeholder="postgres://用户:口令@主机:5432/库名?sslmode=disable"
+            placeholder="mysql://用户:口令@主机:3306/库名?tls=false"
             spellCheck={false}
             className="h-10 font-mono text-sm"
             aria-invalid={errors.dsn ? true : undefined}
@@ -976,7 +977,10 @@ function ReviewStep({
 
 /** 把连接串里的口令遮掉，确认页上不该出现明文。 */
 function maskDsn(dsn: string): string {
-  return dsn.replace(/:\/\/([^:@/]+):[^@/]*@/, "://$1:••••@");
+  if (dsn.includes("://")) {
+    return dsn.replace(/:\/\/([^:@/]+):[^@/]*@/, "://$1:••••@");
+  }
+  return dsn.replace(/^([^:@/]+):[^@]*@/, "$1:••••@");
 }
 
 function ResultPanel({

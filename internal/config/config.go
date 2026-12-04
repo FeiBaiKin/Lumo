@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"gopkg.in/yaml.v3"
 )
 
@@ -454,19 +455,31 @@ func (c *Config) validateUpdate() []error {
 //
 // 单独成方法而非并入 Validate：serve 在未配置数据库时也应能启动到给出明确指引，
 // 而 migrate 这类命令必须强制要求 DSN。
+// 同时接受 URL 形态（mysql://、mariadb://）与 go-sql-driver/mysql 原生 DSN。
 func (c *Config) RequireDSN() error {
-	if strings.TrimSpace(c.Database.DSN) == "" {
+	raw := strings.TrimSpace(c.Database.DSN)
+	if raw == "" {
 		return fmt.Errorf("未配置数据库连接，请设置环境变量 %sDATABASE_DSN", EnvPrefix)
 	}
-	u, err := url.Parse(c.Database.DSN)
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return fmt.Errorf("%sDATABASE_DSN 不是合法的连接串: %w", EnvPrefix, err)
+		}
+		if u.Scheme != "mysql" && u.Scheme != "mariadb" {
+			return fmt.Errorf("%sDATABASE_DSN 的 scheme 必须是 mysql:// 或 mariadb://，实际 %q",
+				EnvPrefix, u.Scheme)
+		}
+		if strings.TrimPrefix(u.Path, "/") == "" {
+			return fmt.Errorf("%sDATABASE_DSN 缺少数据库名", EnvPrefix)
+		}
+		return nil
+	}
+	cfg, err := mysql.ParseDSN(raw)
 	if err != nil {
-		return fmt.Errorf("%sDATABASE_DSN 不是合法的连接串: %w", EnvPrefix, err)
+		return fmt.Errorf("%sDATABASE_DSN 不是合法的 MySQL 连接串: %w", EnvPrefix, err)
 	}
-	if u.Scheme != "postgres" && u.Scheme != "postgresql" {
-		return fmt.Errorf("%sDATABASE_DSN 的 scheme 必须是 postgres:// 或 postgresql://，实际 %q",
-			EnvPrefix, u.Scheme)
-	}
-	if strings.TrimPrefix(u.Path, "/") == "" {
+	if strings.TrimSpace(cfg.DBName) == "" {
 		return fmt.Errorf("%sDATABASE_DSN 缺少数据库名", EnvPrefix)
 	}
 	return nil
@@ -491,14 +504,24 @@ func RedactDSN(dsn string) string {
 	if dsn == "" {
 		return ""
 	}
-	u, err := url.Parse(dsn)
+	if strings.Contains(dsn, "://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			return "(无法解析的 DSN)"
+		}
+		if u.User != nil {
+			if _, hasPassword := u.User.Password(); hasPassword {
+				u.User = url.UserPassword(u.User.Username(), "xxxxx")
+			}
+		}
+		return u.Redacted()
+	}
+	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		return "(无法解析的 DSN)"
 	}
-	if u.User != nil {
-		if _, hasPassword := u.User.Password(); hasPassword {
-			u.User = url.UserPassword(u.User.Username(), "xxxxx")
-		}
+	if cfg.Passwd != "" {
+		cfg.Passwd = "xxxxx"
 	}
-	return u.Redacted()
+	return cfg.FormatDSN()
 }

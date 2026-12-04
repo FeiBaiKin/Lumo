@@ -41,7 +41,7 @@ func NewStore(db *bun.DB) *Store {
 }
 
 // categoryOrder 是分类的固定排序：根在前，同级按 position、name、id。
-const categoryOrder = "c.parent_id NULLS FIRST, c.position, c.name, c.id"
+const categoryOrder = "c.parent_id ASC, c.position, c.name, c.id"
 
 // ---------- 分类 ----------
 
@@ -105,7 +105,7 @@ func (s *Store) NextPosition(ctx context.Context, parentID *int64) (int, error) 
 func (s *Store) CreateCategory(ctx context.Context, c *Category) error {
 	now := time.Now()
 	c.CreatedAt, c.UpdatedAt = now, now
-	if _, err := s.db.NewInsert().Model(c).Returning("*").Exec(ctx); err != nil {
+	if _, err := s.db.NewInsert().Model(c).Exec(ctx); err != nil {
 		return translate(fmt.Errorf("创建分类: %w", err))
 	}
 	return nil
@@ -152,7 +152,7 @@ func (s *Store) DeleteCategory(ctx context.Context, id int64) error {
 
 		if _, err := tx.NewUpdate().Model((*Category)(nil)).
 			Set("parent_id = ?", target.ParentID).
-			Set("updated_at = now()").
+			Set("updated_at = NOW(6)").
 			Where("parent_id = ?", id).
 			Exec(ctx); err != nil {
 			return fmt.Errorf("迁移子分类: %w", err)
@@ -181,8 +181,8 @@ func (s *Store) PageTags(ctx context.Context, q string, params api.PageParams) (
 	out := []Tag{}
 	query := s.db.NewSelect().Model(&out).Order("t.name", "t.id")
 	if q = strings.TrimSpace(q); q != "" {
-		pattern := "%" + escapeLike(q) + "%"
-		query = query.Where("(t.name ILIKE ? OR t.slug ILIKE ?)", pattern, pattern)
+		pattern := "%" + escapeLike(strings.ToLower(q)) + "%"
+		query = query.Where("(LOWER(t.name) LIKE ? ESCAPE '\\\\' OR LOWER(t.slug) LIKE ? ESCAPE '\\\\')", pattern, pattern)
 	}
 	total, err := query.Limit(params.Limit()).Offset(params.Offset()).ScanAndCount(ctx)
 	if err != nil {
@@ -213,7 +213,7 @@ func (s *Store) GetTagBySlug(ctx context.Context, slug string) (*Tag, error) {
 func (s *Store) CreateTag(ctx context.Context, tag *Tag) error {
 	now := time.Now()
 	tag.CreatedAt, tag.UpdatedAt = now, now
-	if _, err := s.db.NewInsert().Model(tag).Returning("*").Exec(ctx); err != nil {
+	if _, err := s.db.NewInsert().Model(tag).Exec(ctx); err != nil {
 		return translate(fmt.Errorf("创建标签: %w", err))
 	}
 	return nil

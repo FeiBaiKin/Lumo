@@ -16,7 +16,7 @@
 |---|---|
 | Go | 1.26+ |
 | Node.js | 24+ |
-| PostgreSQL | 17+ |
+| MySQL / MariaDB | MySQL 8.0+ 或 MariaDB 10.6+ |
 
 还需要 [Task](https://taskfile.dev) 与 [golangci-lint](https://golangci-lint.run)：
 
@@ -32,8 +32,8 @@ git clone https://github.com/FeiBaiKin/Lumo.git
 cd Lumo
 
 # 单独建一个开发库，不要和别的项目共用
-createdb lumo_dev
-export LUMO_DATABASE_DSN="postgres://user:password@127.0.0.1:5432/lumo_dev?sslmode=disable"
+mariadb -u root -p -e "CREATE DATABASE lumo_dev CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+export LUMO_DATABASE_DSN="mysql://user:password@127.0.0.1:3306/lumo_dev?tls=false"
 
 # 全量构建：Console 前端 + 后端二进制
 task all
@@ -75,12 +75,12 @@ task check && task console:lint
 集成测试要一个单独的测试库，库名必须含 `test`，不要指向开发库：
 
 ```bash
-createdb lumo_test
-export LUMO_TEST_DSN="postgres://user:password@127.0.0.1:5432/lumo_test?sslmode=disable"
+mariadb -u root -p -e "CREATE DATABASE lumo_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+export LUMO_TEST_DSN="mysql://root:password@127.0.0.1:3306/lumo_test?tls=false"
 task test
 ```
 
-每个测试在自己的临时 schema 里跑，结束即删，不会在库里留下东西。
+每个测试在自己的临时数据库里跑，结束即删，不会在库里留下东西。
 
 ## 代码约定
 

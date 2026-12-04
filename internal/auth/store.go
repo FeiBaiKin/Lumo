@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/FeiBaiKin/lumo/internal/auth/password"
 	"github.com/FeiBaiKin/lumo/internal/auth/perm"
+	"github.com/FeiBaiKin/lumo/internal/database"
 )
 
 // 错误哨兵。
@@ -63,13 +65,17 @@ func (s *Store) SeedRoles(ctx context.Context) error {
 		}
 		query := s.db.NewInsert().
 			Model(role).
-			On("CONFLICT (name) DO UPDATE").
+			On("DUPLICATE KEY UPDATE").
 			Set("builtin = true").
-			Set("label = EXCLUDED.label").
-			Set("description = EXCLUDED.description").
-			Set("updated_at = now()")
+			Set("label = ?", role.Label).
+			Set("description = ?", role.Description).
+			Set("updated_at = NOW(6)")
 		if perm.Locked(name) {
-			query = query.Set("permissions = EXCLUDED.permissions")
+			rawPerms, err := json.Marshal(role.Permissions)
+			if err != nil {
+				return fmt.Errorf("编码内置角色权限 %s: %w", name, err)
+			}
+			query = query.Set("permissions = ?", string(rawPerms))
 		}
 		if _, err := query.Exec(ctx); err != nil {
 			return fmt.Errorf("写入内置角色 %s: %w", name, err)
@@ -226,7 +232,7 @@ func (s *Store) setPasswordHash(ctx context.Context, userID int64, hash string) 
 	res, err := s.db.NewUpdate().
 		Model((*User)(nil)).
 		Set("password_hash = ?", hash).
-		Set("updated_at = now()").
+		Set("updated_at = NOW(6)").
 		Where("id = ?", userID).
 		Exec(ctx)
 	if err != nil {
@@ -239,7 +245,7 @@ func (s *Store) setPasswordHash(ctx context.Context, userID int64, hash string) 
 func (s *Store) TouchLastLogin(ctx context.Context, userID int64) error {
 	_, err := s.db.NewUpdate().
 		Model((*User)(nil)).
-		Set("last_login_at = now()").
+		Set("last_login_at = NOW(6)").
 		Where("id = ?", userID).
 		Exec(ctx)
 	if err != nil {
@@ -253,7 +259,7 @@ func (s *Store) SetDisabled(ctx context.Context, userID int64, disabled bool) er
 	res, err := s.db.NewUpdate().
 		Model((*User)(nil)).
 		Set("disabled = ?", disabled).
-		Set("updated_at = now()").
+		Set("updated_at = NOW(6)").
 		Where("id = ?", userID).
 		Exec(ctx)
 	if err != nil {
@@ -343,7 +349,7 @@ func assignRoles(ctx context.Context, tx bun.Tx, userID int64, roleNames []strin
 
 	if _, err := tx.NewInsert().
 		Model(&links).
-		On("CONFLICT (user_id, role_id) DO NOTHING").
+		Ignore().
 		Exec(ctx); err != nil {
 		return fmt.Errorf("授予角色: %w", err)
 	}
@@ -373,17 +379,9 @@ func NormalizeUsername(name string) string {
 	return strings.TrimSpace(strings.ToLower(name))
 }
 
-// isUniqueViolation 判断是否为唯一约束冲突（PostgreSQL SQLSTATE 23505）。
+// isUniqueViolation 判断是否为唯一约束冲突。
 func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	// 不依赖 pgconn 具体类型：bun 会包装驱动错误，字符串匹配在此处足够稳健，
-	// 且避免为一个判断引入对驱动内部类型的依赖。
-	msg := err.Error()
-	return strings.Contains(msg, "23505") ||
-		strings.Contains(msg, "duplicate key value") ||
-		strings.Contains(msg, "重复键违反唯一约束")
+	return database.IsUniqueViolation(err)
 }
 
 // requireOneRow 校验更新确实命中了一行。

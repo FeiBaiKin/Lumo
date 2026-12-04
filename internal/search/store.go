@@ -3,7 +3,6 @@ package search
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -17,15 +16,6 @@ const publicFilter = `p.status = 'published' AND p.visibility = 'public'`
 
 // staleFilter 是「索引落后于内容」的判定：没有索引行，或索引所依据的版本已经过时。
 const staleFilter = `s.post_id IS NULL OR s.indexed_at < p.updated_at`
-
-// rankWeights 是 ts_rank_cd 的 {D,C,B,A} 权重：标题命中远重于正文命中。
-const rankWeights = `{0.1, 0.2, 0.4, 1.0}`
-
-// rankNormalization 是 ts_rank_cd 的归一化位掩码，直接拼进 SQL。
-//
-// 32 即 rank/(rank+1)，把分值压进 (0,1)：长文天然含更多词元，不做归一化时
-// 一篇长文会仅仅因为「长」而压过标题精确命中的短文。
-const rankNormalization = "32"
 
 // Store 负责索引的读写。
 type Store struct {
@@ -82,23 +72,22 @@ func (s *Store) Stale(ctx context.Context, limit int) ([]Doc, error) {
 
 // Index 为一条内容写入索引。
 //
-// indexed_at 写的是**这次读到的** updated_at 而不是 now()：若内容在读出之后又被改过，
-// 它的 updated_at 会更大，这一行仍然算过期，下一轮自然会重建。写 now() 则会把
-// 那次修改吞掉，索引从此停在旧内容上。
+// indexed_at 写的是这次读到的 updated_at 而不是 NOW(6)：若内容在读出之后又被改过，
+// 它的 updated_at 会更大，这一行仍然算过期，下一轮自然会重建。
 func (s *Store) Index(ctx context.Context, row *Doc) error {
-	title := strings.Join(Tokenize(row.Title), " ")
-	excerpt := strings.Join(Tokenize(row.Excerpt), " ")
+	title := IndexText(row.Title)
+	excerpt := IndexText(row.Excerpt)
 	// 正文存的是渲染后的 HTML，直接切词会把标签名与类名一起收进索引。
-	body := strings.Join(Tokenize(content.StripTags(row.Content)), " ")
+	body := IndexText(content.StripTags(row.Content))
 
 	_, err := s.db.NewRaw(
-		`INSERT INTO post_search (post_id, tsv, indexed_at)
-		 VALUES (?, setweight(to_tsvector('simple', ?), 'A')
-		          || setweight(to_tsvector('simple', ?), 'B')
-		          || setweight(to_tsvector('simple', ?), 'D'), ?)
-		 ON CONFLICT (post_id) DO UPDATE
-		    SET tsv = EXCLUDED.tsv, indexed_at = EXCLUDED.indexed_at`,
-		row.ID, title, excerpt, body, row.UpdatedAt).Exec(ctx)
+		`INSERT INTO post_search (post_id, title_tokens, excerpt_tokens, body_tokens, indexed_at)
+		 VALUES (?, ?, ?, ?, ?)
+		 ON DUPLICATE KEY UPDATE
+		    title_tokens = ?, excerpt_tokens = ?, body_tokens = ?, indexed_at = ?`,
+		row.ID, title, excerpt, body, row.UpdatedAt,
+		title, excerpt, body, row.UpdatedAt,
+	).Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("写入索引 (id=%d): %w", row.ID, err)
 	}
@@ -110,7 +99,6 @@ func (s *Store) MarkAllStale(ctx context.Context) (int, error) {
 	if _, err := s.db.NewRaw(`DELETE FROM post_search`).Exec(ctx); err != nil {
 		return 0, fmt.Errorf("清空索引: %w", err)
 	}
-	// 待重建的是内容条数，不是刚删掉的索引行数：从没索引过的内容也要算进去。
 	var pending int
 	if err := s.db.NewRaw(`SELECT count(*) FROM posts`).Scan(ctx, &pending); err != nil {
 		return 0, fmt.Errorf("统计待重建条数: %w", err)
@@ -124,7 +112,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	err := s.db.NewRaw(
 		`SELECT count(*) AS total,
 		        count(s.post_id) AS indexed,
-		        count(*) FILTER (WHERE `+staleFilter+`) AS pending
+		        COALESCE(SUM(CASE WHEN `+staleFilter+` THEN 1 ELSE 0 END), 0) AS pending
 		   FROM posts AS p
 		   LEFT JOIN post_search AS s ON s.post_id = p.id`).
 		Scan(ctx, &out.Total, &out.Indexed, &out.Pending)
@@ -136,36 +124,41 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 
 // Search 按相关度分页返回命中的内容，只包含前台可见的条目。
 //
-// tsquery 由调用方给出（见 TSQuery），空串时不应走到这里。
-func (s *Store) Search(ctx context.Context, tsquery string, types []string, limit, offset int) (
+// required / scored 由调用方经 BooleanQuery 生成，空串时不应走到这里。
+func (s *Store) Search(ctx context.Context, required, scored string, types []string, limit, offset int) (
 	[]Hit, int, error,
 ) {
-	from := `FROM post_search AS s
-	          JOIN posts AS p ON p.id = s.post_id
-	          CROSS JOIN to_tsquery('simple', ?) AS q`
-	where := `WHERE s.tsv @@ q AND ` + publicFilter
-	args := []any{tsquery}
+	const from = `FROM post_search AS s JOIN posts AS p ON p.id = s.post_id`
+	where := `WHERE MATCH(s.title_tokens, s.excerpt_tokens, s.body_tokens) AGAINST (? IN BOOLEAN MODE) AND ` + publicFilter
+	whereArgs := []any{required}
 	if len(types) > 0 {
 		where += ` AND p.type IN (?)`
-		args = append(args, bun.List(types))
+		whereArgs = append(whereArgs, bun.List(types))
 	}
 
 	var total int
-	if err := s.db.NewRaw(`SELECT count(*) `+from+` `+where, args...).Scan(ctx, &total); err != nil {
+	if err := s.db.NewRaw(`SELECT count(*) `+from+` `+where, whereArgs...).Scan(ctx, &total); err != nil {
 		return nil, 0, fmt.Errorf("统计搜索结果: %w", err)
 	}
 	if total == 0 {
 		return []Hit{}, 0, nil
 	}
 
+	// 按标题 1.0、摘要 0.4、正文 0.1 加权，并用 rank/(rank+1) 归一化到 (0, 1)。
+	const rawRank = `(MATCH(s.title_tokens) AGAINST (? IN BOOLEAN MODE) * 1.0 + ` +
+		`MATCH(s.excerpt_tokens) AGAINST (? IN BOOLEAN MODE) * 0.4 + ` +
+		`MATCH(s.body_tokens) AGAINST (? IN BOOLEAN MODE) * 0.1)`
 	hits := []Hit{}
 	listSQL := `SELECT p.id, p.type, p.title, p.slug, p.excerpt, p.published_at,
-	                   ts_rank_cd('` + rankWeights + `', s.tsv, q, ` + rankNormalization + `) AS score
+	                   (` + rawRank + ` / (` + rawRank + ` + 1.0)) AS score
 	            ` + from + ` ` + where + `
-	             ORDER BY score DESC, p.published_at DESC NULLS LAST, p.id DESC
+	             ORDER BY score DESC, p.published_at DESC, p.id DESC
 	             LIMIT ? OFFSET ?`
-	if err := s.db.NewRaw(listSQL, append(append([]any{}, args...), limit, offset)...).
-		Scan(ctx, &hits); err != nil {
+	listArgs := make([]any, 0, 6+len(whereArgs)+2)
+	listArgs = append(listArgs, scored, scored, scored, scored, scored, scored)
+	listArgs = append(listArgs, whereArgs...)
+	listArgs = append(listArgs, limit, offset)
+	if err := s.db.NewRaw(listSQL, listArgs...).Scan(ctx, &hits); err != nil {
 		return nil, 0, fmt.Errorf("查询搜索结果: %w", err)
 	}
 	return hits, total, nil
