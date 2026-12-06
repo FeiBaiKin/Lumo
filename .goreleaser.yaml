@@ -42,10 +42,8 @@ archives:
     files:
       - LICENSE*
       - README.md
-      - src: web/dist
-        dst: web/dist
-      - src: themes/ink
-        dst: themes/ink
+      - web/dist/**
+      - themes/ink/**
 
 checksum:
   name_template: checksums.txt
