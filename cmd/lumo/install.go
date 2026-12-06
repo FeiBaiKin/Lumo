@@ -53,6 +53,7 @@ func runInstallServe(cfg config.Config, logger *slog.Logger) (bool, error) {
 	root, planes := server.NewRouter(&server.Options{
 		Logger:  logger,
 		Version: info.Version,
+		WebDir:  cfg.WebDir,
 		// 向导模式下站点入口（/ 与 /console）都指向向导本身；后台静态资源照常提供。
 		InstallRedirect: console.MountPath + "install",
 	})

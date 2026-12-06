@@ -14,17 +14,21 @@
 *.test
 
 # 前端依赖与产物：镜像里 npm ci 重装、vite 重新构建。
-# dist 排除后由 console 构建阶段 COPY 进来，go:embed all:dist 照样有东西可嵌。
-/console/node_modules/
-/internal/console/dist/
+/web/node_modules/
+/web/dist/
 
-# 运行时工作目录，不进镜像。
+# 运行时工作目录及本地安装的第三方主题/插件，不进镜像。
 /data/
+/themes/*
+!/themes/ink/
+/plugins/*
+!/plugins/.gitkeep
 
 # 本地工作副本（.gitignore 已列，但它们在工作树里真实存在）。
 /agent.md
 /STATUS.md
 /dev.cmd
+/example-theme/
 .dsh-sess/
 .dsh_*
 

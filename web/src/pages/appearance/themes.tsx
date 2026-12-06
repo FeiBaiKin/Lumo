@@ -30,11 +30,9 @@ import { cn } from "@/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
-  Lock,
   Palette,
   Plus,
   RefreshCw,
-  RotateCcw,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -50,11 +48,10 @@ import { toast } from "sonner";
  * 都要求 themes:manage（见 internal/theme/handler.go）。
  *
  * 一页一张网格：每个主题一张卡片，特色图在上、名称栏在下；使用中的排第一，
- * 名称栏反色并带「设置」入口；末尾一格是上传。点特色图弹出详情，启用、卸载、
- * 恢复出厂都在那里。主题设置是单独一页（theme-settings.tsx），表单铺满工作区。
+ * 名称栏反色并带「设置」入口；末尾一格是上传。点特色图弹出详情，启用与卸载
+ * 都在那里。主题设置是单独一页（theme-settings.tsx），表单铺满工作区。
  *
- * 「内置」主题不可删除，当前启用的主题也不可删除 —— 后者会让站点当场换皮
- * 而站长未必意识到。这两条在按钮的位置上就要说清楚。
+ * 当前启用的主题不可删除，需先切换到其他主题后再卸载。
  */
 
 type ThemeView = components["schemas"]["View"];
@@ -167,7 +164,13 @@ export function ThemesPage() {
             <ListEmpty
               icon={Palette}
               title="没有已安装的主题"
-              description="这不太正常，内置主题应当始终存在。请检查服务端日志。"
+              description="可将主题目录放入 themes/，或点击右上角上传 zip 主题包。"
+              action={
+                <Button variant="primary" onClick={() => setInstallOpen(true)}>
+                  <Upload aria-hidden="true" />
+                  上传主题
+                </Button>
+              }
             />
           </Card>
         ) : (
@@ -225,7 +228,7 @@ export function ThemesPage() {
         consequence={
           <p>
             <strong className="font-medium text-ink">这一步无法撤销。</strong>
-            主题目录与它的设置会一并删除。卸载后站点回退到内置主题。
+            主题目录与它的设置会一并删除。
           </p>
         }
         confirmLabel="卸载"
@@ -314,7 +317,6 @@ function ThemeCard({
             )}
           >
             版本 {theme.version}
-            {theme.builtin ? "，内置" : ""}
           </p>
         </div>
         {theme.active ? (
@@ -414,27 +416,13 @@ function ThemeDetail({
       ),
   });
 
-  const restore = useMutation({
-    mutationFn: () =>
-      runMutation(
-        () =>
-          api.POST("/api/v1/console/themes/{name}/restore", {
-            params: { path: { name: theme.name } },
-          }),
-        { success: "已恢复出厂", invalidate: ["themes"] },
-      ),
-  });
-
   const templates = theme.templates ?? [];
   const required = templates.filter((item) => item.required);
   const optional = templates.filter((item) => !item.required && item.provided);
   const missing = missingTemplates(theme);
   const groups = theme.settingGroups ?? [];
-  const deletable = !theme.builtin && !theme.active;
+  const deletable = !theme.active;
   const label = theme.label || theme.name;
-  // 内置主题在磁盘上有副本时才是「可改的」：改模板即时生效，改坏了恢复出厂。
-  const builtinOnDisk = theme.builtin && theme.source === "disk";
-  const [confirmRestore, setConfirmRestore] = useState(false);
 
   return (
     <DialogContent size="xl">
@@ -445,12 +433,6 @@ function ThemeDetail({
             <Badge tone="ok">
               <Check aria-hidden="true" />
               使用中
-            </Badge>
-          ) : null}
-          {theme.builtin ? (
-            <Badge tone="outline">
-              <Lock aria-hidden="true" />
-              内置
             </Badge>
           ) : null}
         </div>
@@ -504,26 +486,10 @@ function ThemeDetail({
                 ? "这个主题没有声明设置项"
                 : `${groups.length} 组`}
             </DescriptionDetail>
-            {theme.builtin ? (
-              <>
-                <DescriptionTerm>来源</DescriptionTerm>
-                <DescriptionDetail>
-                  {builtinOnDisk ? (
-                    <>
-                      磁盘上的{" "}
-                      <code className="token">data/themes/{theme.name}</code>
-                      ，改模板即时生效；改坏了可以恢复出厂
-                    </>
-                  ) : (
-                    <>
-                      二进制里那份（磁盘副本缺失或加载失败）。
-                      恢复出厂会重新解压一份到{" "}
-                      <code className="token">data/themes</code>
-                    </>
-                  )}
-                </DescriptionDetail>
-              </>
-            ) : null}
+            <DescriptionTerm>目录</DescriptionTerm>
+            <DescriptionDetail>
+              <code className="token">themes/{theme.name}</code>
+            </DescriptionDetail>
           </DescriptionList>
 
           <div className="flex flex-col gap-2 border-line border-t pt-4">
@@ -548,9 +514,7 @@ function ThemeDetail({
                   </Badge>
                 ))
               ) : (
-                <span className="text-xs text-ink-subtle">
-                  未提供，缺的页面会整页回退到内置主题
-                </span>
+                <span className="text-xs text-ink-subtle">未提供可选模板</span>
               )}
             </div>
             {(theme.pageTemplates ?? []).length > 0 ? (
@@ -575,21 +539,6 @@ function ThemeDetail({
             <Button variant="danger" size="sm" onClick={onDelete}>
               <Trash2 aria-hidden="true" />
               卸载
-            </Button>
-          ) : theme.builtin ? (
-            /*
-              恢复出厂对内置主题是常驻入口，不因为「磁盘上没副本」而禁用：
-              source 是 embedded 往往意味着磁盘那份加载失败（模板被改坏），
-              而恢复出厂正是那种情况下的出路。
-            */
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={restore.isPending}
-              onClick={() => setConfirmRestore(true)}
-            >
-              <RotateCcw aria-hidden="true" />
-              恢复出厂
             </Button>
           ) : (
             <span className="text-xs text-ink-muted">
@@ -629,27 +578,6 @@ function ThemeDetail({
           )}
         </div>
       </DialogFooter>
-
-      <ConfirmDialog
-        open={confirmRestore}
-        onOpenChange={setConfirmRestore}
-        title={`把「${label}」恢复出厂？`}
-        consequence={
-          <p>
-            磁盘上的主题目录会被删掉，再用二进制里那份重新解压一遍，
-            <strong className="font-medium text-ink">
-              你对它做过的模板与静态资源改动会全部丢失
-            </strong>
-            。主题设置（配色、版式这些）不受影响，它们存在数据库里。
-          </p>
-        }
-        confirmLabel="恢复出厂"
-        pending={restore.isPending}
-        onConfirm={async () => {
-          await restore.mutateAsync().catch(() => {});
-          setConfirmRestore(false);
-        }}
-      />
     </DialogContent>
   );
 }

@@ -111,7 +111,12 @@ update:
 #   LUMO_UPDATE_TOKEN     GitHub 令牌，用于抬高限流阈值；公开仓库不需要
 #   LUMO_UPDATE_API_BASE  API 根地址，指向自建镜像或 GitHub Enterprise 时才设
 
-# 运行时工作目录，内含 themes/uploads/cache/logs/backups（LUMO_DATA_DIR）
+# 外置静态与扩展目录：后台前端产物、主题与插件独立存放在二进制之外
+webDir: ./web/dist          # 后台前端构建产物目录（LUMO_WEB_DIR）
+themesDir: ./themes         # 主题目录（LUMO_THEMES_DIR）
+pluginsDir: ./plugins       # 插件目录（LUMO_PLUGINS_DIR）
+
+# 运行时数据目录，内含 uploads/cache/logs/backups（LUMO_DATA_DIR）
 dataDir: ./data
 
 # 附件存储位置在后台「设置 → 附件存储」中配置，不写在此文件里。

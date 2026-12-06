@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,10 +38,15 @@ func newTestSite(t *testing.T) *testSite {
 // newTestSiteLogging 同 newTestSite，但日志写到 w：要确认后台发生了什么（如插件收到动作）时用。
 func newTestSiteLogging(t *testing.T, w io.Writer) *testSite {
 	t.Helper()
+	root := t.TempDir()
 	cfg := config.Default()
 	cfg.Database.DSN = testdb.DSN(t)
-	cfg.DataDir = t.TempDir()
+	cfg.DataDir = filepath.Join(root, "data")
+	cfg.WebDir = filepath.Join(root, "web", "dist")
+	cfg.ThemesDir = filepath.Join(root, "themes")
+	cfg.PluginsDir = filepath.Join(root, "plugins")
 	cfg.Update.Enabled = false
+	copyTestTree(t, filepath.Join("..", "..", "themes", "ink"), filepath.Join(cfg.ThemesDir, "ink"))
 	logger := slog.New(slog.NewTextHandler(w, nil))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -254,4 +262,29 @@ func TestSiteFlows(t *testing.T) {
 func jsonID(id float64) string {
 	data, _ := json.Marshal(int64(id))
 	return string(data)
+}
+
+func copyTestTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, relErr := filepath.Rel(src, p)
+		if relErr != nil {
+			return relErr
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o750)
+		}
+		data, readErr := os.ReadFile(p)
+		if readErr != nil {
+			return readErr
+		}
+		return os.WriteFile(target, data, 0o640)
+	})
+	if err != nil {
+		t.Fatalf("复制测试主题目录失败: %v", err)
+	}
 }

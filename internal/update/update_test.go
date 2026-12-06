@@ -1,7 +1,10 @@
 package update
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -136,5 +139,87 @@ func TestFetchVerifiesChecksum(t *testing.T) {
 	checksums = good + "  other-file.tar.gz\n"
 	if _, err := d.Fetch(context.Background(), release(), t.TempDir(), nil, FetchHooks{}); err == nil {
 		t.Fatal("清单里没有这个包时应被拒绝")
+	}
+}
+
+func TestExtractWebAssetsOnly(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "release.zip")
+	var zbuf bytes.Buffer
+	zw := zip.NewWriter(&zbuf)
+	writeZipEntry := func(name, content string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeZipEntry("web/dist/index.html", "<!doctype html><title>new</title>")
+	writeZipEntry("web/dist/assets/app.js", "console.log('v2')")
+	writeZipEntry("themes/ink/theme.yaml", "name: ink")
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zipPath, zbuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	webTarget := filepath.Join(dir, "site", "web", "dist")
+	if err := os.MkdirAll(webTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webTarget, "old.js"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	themeFile := filepath.Join(dir, "site", "themes", "ink", "custom.html")
+	if err := os.MkdirAll(filepath.Dir(themeFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(themeFile, []byte("keep-me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	staged := filepath.Join(dir, "site", "web", ".staged")
+	if err := extractWebAssets(zipPath, staged); err != nil {
+		t.Fatalf("解压 zip 前端资源失败: %v", err)
+	}
+	if err := replaceWebDir(staged, webTarget); err != nil {
+		t.Fatalf("原子替换前端目录失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(webTarget, "old.js")); err == nil {
+		t.Fatal("旧前端产物应当被清掉")
+	}
+	if got, _ := os.ReadFile(filepath.Join(webTarget, "assets", "app.js")); string(got) != "console.log('v2')" {
+		t.Fatalf("新前端脚本内容不对: %q", got)
+	}
+	if got, _ := os.ReadFile(themeFile); string(got) != "keep-me" {
+		t.Fatalf("站长的 themes 目录不应被改动: %q", got)
+	}
+
+	// tar.gz 同样支持
+	tgzPath := filepath.Join(dir, "release.tar.gz")
+	var tbuf bytes.Buffer
+	gz := gzip.NewWriter(&tbuf)
+	tw := tar.NewWriter(gz)
+	writeTarEntry := func(name, content string) {
+		hdr := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTarEntry("web/dist/index.html", "<!doctype html><title>tgz</title>")
+	_ = tw.Close()
+	_ = gz.Close()
+	if err := os.WriteFile(tgzPath, tbuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stagedTgz := filepath.Join(dir, "site", "web", ".staged-tgz")
+	if err := extractWebAssets(tgzPath, stagedTgz); err != nil {
+		t.Fatalf("解压 tar.gz 前端资源失败: %v", err)
 	}
 }

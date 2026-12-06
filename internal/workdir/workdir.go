@@ -1,6 +1,6 @@
-// Package workdir 负责运行时工作目录的初始化。
+// Package workdir 负责运行时数据目录的初始化。
 //
-// 目录结构固定为 ./data/{themes,plugins,uploads,cache,logs,backups}。
+// 目录结构固定为 ./data/{uploads,cache,logs,backups}。
 package workdir
 
 import (
@@ -10,19 +10,16 @@ import (
 	"path/filepath"
 )
 
-// 工作目录下各子目录的名称。模块引用这些常量而不是自己写字面量，
-// 避免「themes」这种名字散落在多处、改一处漏一处。
+// 数据目录下各子目录的名称。
 const (
-	ThemesDirName  = "themes"
-	PluginsDirName = "plugins"
 	UploadsDirName = "uploads"
 	CacheDirName   = "cache"
 	LogsDirName    = "logs"
 	BackupsDirName = "backups"
 )
 
-// Subdirs 是工作目录下必须存在的子目录。
-var Subdirs = []string{ThemesDirName, PluginsDirName, UploadsDirName, CacheDirName, LogsDirName, BackupsDirName}
+// Subdirs 是数据目录下必须存在的子目录。
+var Subdirs = []string{UploadsDirName, CacheDirName, LogsDirName, BackupsDirName}
 
 // dirPerm 是新建目录的权限。0o750 而非 0o777：
 // 工作目录含上传文件与备份，不应对同机其他用户开放。

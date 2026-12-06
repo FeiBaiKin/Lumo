@@ -34,6 +34,10 @@ type Environment struct {
 	MountPoint string
 	// Writable 为真表示二进制所在目录可写。
 	Writable bool
+	// WebDir 是前端静态资源目录（已转为绝对路径）。
+	WebDir string
+	// WebWritable 为真表示前端静态资源的父目录可写，允许升级时原子替换。
+	WebWritable bool
 	// OS 与 Arch 是当前平台，用来挑发布资产。
 	OS   string
 	Arch string
@@ -42,11 +46,21 @@ type Environment struct {
 }
 
 // DetectEnvironment 探测当前运行环境。
-func DetectEnvironment() Environment {
+func DetectEnvironment(webDir ...string) Environment {
 	env := Environment{
-		OS:        runtime.GOOS,
-		Arch:      runtime.GOARCH,
-		Container: inContainer(),
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		Container:   inContainer(),
+		WebWritable: true,
+	}
+	if len(webDir) > 0 && strings.TrimSpace(webDir[0]) != "" {
+		absWeb, err := filepath.Abs(strings.TrimSpace(webDir[0]))
+		if err == nil {
+			env.WebDir = absWeb
+		} else {
+			env.WebDir = strings.TrimSpace(webDir[0])
+		}
+		env.WebWritable = parentWritable(filepath.Dir(env.WebDir))
 	}
 
 	exe, err := os.Executable()
@@ -93,6 +107,8 @@ func (e Environment) CanUpdate(allowInContainer bool) (ok bool, reason string) {
 			"allowInContainer 也帮不上忙：请改用新的镜像标签升级"
 	case !e.Writable:
 		return false, "程序所在目录不可写（" + e.Dir + "），请改由部署脚本或包管理器升级"
+	case !e.WebWritable:
+		return false, "前端静态资源目录不可写（" + e.WebDir + "），请检查目录权限或改用镜像升级"
 	default:
 		return true, ""
 	}
@@ -160,4 +176,22 @@ func dirWritable(dir string) bool {
 	_ = f.Close()
 	_ = os.Remove(name)
 	return true
+}
+
+// parentWritable 向上寻找最近已存在的父目录并测试可写性。
+func parentWritable(dir string) bool {
+	cur := filepath.Clean(dir)
+	for {
+		if info, err := os.Stat(cur); err == nil {
+			if !info.IsDir() {
+				return false
+			}
+			return dirWritable(cur)
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			return false
+		}
+		cur = next
+	}
 }

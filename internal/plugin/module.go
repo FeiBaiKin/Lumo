@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -93,7 +94,10 @@ func (m *Module) Register(a *app.App) error {
 	cfg := a.Config()
 	m.app = a
 	m.logger = a.Logger().With(slog.String("module", Name))
-	m.root = filepath.Join(cfg.DataDir, workdir.PluginsDirName)
+	m.root = cfg.PluginsDir
+	if m.root == "" {
+		m.root = filepath.Join(cfg.DataDir, "plugins")
+	}
 	m.cacheDir = filepath.Join(cfg.DataDir, workdir.CacheDirName, "plugins")
 	m.crashes = map[string]int{}
 	m.jobs = make(chan actionJob, actionQueueSize)
@@ -150,6 +154,9 @@ func (m *Module) Routes(r app.Router) {
 func (m *Module) Start(ctx context.Context) error {
 	if m.store == nil {
 		return nil
+	}
+	if err := os.MkdirAll(m.root, pluginDirPerm); err != nil {
+		return err
 	}
 	m.settings = settings.From(m.app)
 	m.content = content.From(m.app)

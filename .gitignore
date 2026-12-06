@@ -2,9 +2,13 @@
 /lumo
 /lumo.exe
 /dist/
-internal/console/dist/*
-# 占位文件必须入库：go:embed all:dist 要求目录存在，否则全新克隆无法编译
-!internal/console/dist/.gitkeep
+/web/dist/
+
+# 外置主题与插件（保留默认主题 ink 与目录占位，忽略运行期安装的第三方包）
+/themes/*
+!/themes/ink/
+/plugins/*
+!/plugins/.gitkeep
 
 # 运行时数据（工作目录）
 /data/
@@ -22,8 +26,9 @@ secret.key
 # 本地启动脚本（仅本地，不入库）
 /dev.cmd
 
-# 官网 lumo.xzji.top 的主题（不开源，仅本地）
+# 官网 lumo.xzji.top 的主题与本地参考主题（不开源，仅本地）
 /website/
+/example-theme/
 
 # 依赖
 node_modules/

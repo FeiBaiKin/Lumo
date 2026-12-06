@@ -8,9 +8,9 @@ project_name: lumo
 before:
   hooks:
     - go mod tidy
-    # 前端产物必须在 Go 构建前生成，否则 go:embed 嵌入的是空目录。
-    - npm --prefix console ci
-    - npm --prefix console run build
+    # 生成前端静态产物 web/dist，随发布归档与容器镜像一并打包。
+    - npm --prefix web ci
+    - npm --prefix web run build
 
 builds:
   - id: lumo
@@ -42,6 +42,10 @@ archives:
     files:
       - LICENSE*
       - README.md
+      - src: web/dist
+        dst: web/dist
+      - src: themes/ink
+        dst: themes/ink
 
 checksum:
   name_template: checksums.txt
@@ -90,6 +94,9 @@ changelog:
 dockers_v2:
   - id: lumo
     dockerfile: deploy/Dockerfile.goreleaser
+    extra_files:
+      - web/dist
+      - themes/ink
     images:
       - ghcr.io/feibaikin/lumo
     tags:

@@ -179,8 +179,10 @@ func (f *Frontend) renderPage(w http.ResponseWriter, r *http.Request, view *Post
 	name := "page.html"
 	if view.Template != "" {
 		candidate := view.Template + ".html"
-		if _, ok := f.renderer.registry.Active().Engine().Lookup(candidate); ok {
-			name = candidate
+		if active := f.renderer.registry.Active(); active != nil {
+			if _, ok := active.Engine().Lookup(candidate); ok {
+				name = candidate
+			}
 		}
 	}
 	f.renderSingle(w, r, view, KindPage, name)

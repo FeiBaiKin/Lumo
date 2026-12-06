@@ -3,7 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-// Console 构建产物直接输出到 Go 的 embed 目标目录（internal/console/dist）。
+// Console 构建产物输出到 web/dist，由后端在运行时直接从磁盘提供静态资源。
 // base 必须与后端挂载路径 /console/ 一致，否则 index.html 里的资源地址会 404。
 export default defineConfig({
   base: "/console/",
@@ -14,11 +14,8 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: path.resolve(import.meta.dirname, "../internal/console/dist"),
-    // 不清空目录：.gitkeep 必须保留，否则 go:embed all:dist 编译失败。
-    // 旧产物的清理交给 Taskfile 的 console:clean（task console:build 会先跑它），
-    // 直接 npm run build / vite build 会绕过清理，构建 Console 请走 task。
-    emptyOutDir: false,
+    outDir: path.resolve(import.meta.dirname, "./dist"),
+    emptyOutDir: true,
     sourcemap: false,
     chunkSizeWarningLimit: 1024,
     rollupOptions: {

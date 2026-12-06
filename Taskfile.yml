@@ -1,17 +1,14 @@
-# Lumo 任务编排（跨平台，Windows 友好）
+# Lumo 任务编排
 # 安装 Task：go install github.com/go-task/task/v3/cmd/task@latest
 version: "3"
 
 vars:
   BINARY: lumo{{exeExt}}
-  # nodynamic：禁用 gen2brain/webp 的动态库回退，只用转译为 Go 的 libwebp。
-  # 不加这个标签，运行时会尝试 dlopen 系统里的 libwebp，产物就不再是「同一份二进制到哪都一样」了。
   BUILD_TAGS: nodynamic
   MODULE: github.com/FeiBaiKin/lumo
   PKG_VERSION: "{{.MODULE}}/internal/version"
-  CONSOLE_DIR: console
-  DIST_DIR: internal/console/dist
-  # 版本信息在构建期注入，源码内的默认值仅用于 go run 场景。
+  WEB_DIR: web
+  DIST_DIR: web/dist
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev
   COMMIT:
@@ -62,66 +59,55 @@ tasks:
       - go test -tags {{.BUILD_TAGS}} -count=1 ./...
 
   build:
-    desc: 构建后端二进制（不含前端，前端请先跑 console:build）
+    desc: 构建后端二进制
     cmds:
       - go build -tags {{.BUILD_TAGS}} -trimpath -ldflags="{{.LDFLAGS}}" -o {{.BINARY}} ./cmd/lumo
 
   run:
-    desc: 本地运行（开发用，不注入版本信息）
+    desc: 本地运行后端（开发用）
     cmds:
       - go run -tags {{.BUILD_TAGS}} ./cmd/lumo {{.CLI_ARGS}}
 
-  # ---------- 前端 ----------
+  # ---------- 前端（web/） ----------
 
-  console:install:
-    desc: 安装 Console 依赖
-    dir: "{{.CONSOLE_DIR}}"
+  web:install:
+    aliases: ["console:install"]
+    desc: 安装前端依赖
+    dir: "{{.WEB_DIR}}"
     cmds:
       - npm install
 
-  console:dev:
-    desc: 启动 Console 开发服务器（HMR）
-    dir: "{{.CONSOLE_DIR}}"
+  web:dev:
+    aliases: ["console:dev"]
+    desc: 启动前端开发服务器（HMR）
+    dir: "{{.WEB_DIR}}"
     cmds:
       - npm run dev
 
-  # 清空 dist 但保留 .gitkeep，否则 go:embed 会编译失败。
-  # 单独成任务，是为了让 console:build 每次构建前都先清一次：
-  # vite 的 emptyOutDir: false 只保住了 .gitkeep，旧 bundle 得在这里删掉。
-  console:clean:
-    desc: 清理 Console 旧构建产物（保留 .gitkeep）
+  web:build:
+    aliases: ["console:build"]
+    desc: 构建前端产物到 web/dist
+    dir: "{{.WEB_DIR}}"
     cmds:
-      - cmd: '{{if eq OS "windows"}}powershell -NoProfile -Command "Get-ChildItem -Path {{.DIST_DIR}} -Exclude .gitkeep -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"{{else}}find {{.DIST_DIR}} -mindepth 1 -not -name .gitkeep -delete{{end}}'
-        ignore_error: true
-
-  console:build:
-    desc: 构建 Console 产物到 internal/console/dist（构建前先清理旧产物）
-    dir: "{{.CONSOLE_DIR}}"
-    cmds:
-      - task: console:clean
       - npm run build
 
-  console:api:
-    desc: 导出 OpenAPI 规范并重新生成 Console 的 TS 客户端类型（需 LUMO_DATABASE_DSN）
-    summary: |
-      两步：后端导出规范 → openapi-typescript 生成类型。
-      导出需要数据库连接——模块拿不到 DB 就不注册任何接口，
-      否则会静默产出一份只剩核心端点的空壳规范。
-      规范与生成的类型都进版本库，前端构建因此不依赖后端在跑。
+  web:api:
+    aliases: ["console:api"]
+    desc: 导出 OpenAPI 规范并重新生成前端 TS 客户端类型
     cmds:
-      - go run -tags {{.BUILD_TAGS}} ./cmd/lumo openapi -o {{.CONSOLE_DIR}}/openapi/openapi.json
-      - task: console:api:types
+      - go run -tags {{.BUILD_TAGS}} ./cmd/lumo openapi -o {{.WEB_DIR}}/openapi/openapi.json
+      - task: web:api:types
 
-  # 单独一个任务只为换工作目录：Task 的 dir 只能声明在任务上，不能逐条命令声明。
-  console:api:types:
+  web:api:types:
     internal: true
-    dir: "{{.CONSOLE_DIR}}"
+    dir: "{{.WEB_DIR}}"
     cmds:
       - npm run gen:api
 
-  console:lint:
-    desc: 检查 Console 代码（Biome + tsc）
-    dir: "{{.CONSOLE_DIR}}"
+  web:lint:
+    aliases: ["console:lint"]
+    desc: 检查前端代码（Biome + tsc）
+    dir: "{{.WEB_DIR}}"
     cmds:
       - npm run lint
       - npm run typecheck
@@ -129,10 +115,10 @@ tasks:
   # ---------- 组合 ----------
 
   all:
-    desc: 全量构建：前端 + 后端（发布前用这个）
+    desc: 全量构建：前端产物（web/dist）+ 后端二进制
     cmds:
-      - task: console:install
-      - task: console:build
+      - task: web:install
+      - task: web:build
       - task: build
 
   check:
@@ -148,6 +134,5 @@ tasks:
     cmds:
       - cmd: go clean -cache -testcache
         ignore_error: true
-      - cmd: '{{if eq OS "windows"}}powershell -NoProfile -Command "Remove-Item -Force -ErrorAction SilentlyContinue {{.BINARY}}"{{else}}rm -f {{.BINARY}}{{end}}'
+      - cmd: python -c "import os,shutil; os.path.exists('{{.BINARY}}') and os.remove('{{.BINARY}}'); shutil.rmtree('{{.DIST_DIR}}', ignore_errors=True)"
         ignore_error: true
-      - task: console:clean

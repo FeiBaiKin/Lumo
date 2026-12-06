@@ -1345,7 +1345,7 @@ export interface paths {
         };
         /**
          * 列出已安装主题
-         * @description 含内置主题；加载失败的主题以 broken 列出并附原因。
+         * @description 加载失败的主题以 broken 列出并附原因。
          */
         get: operations["themes-list"];
         put?: never;
@@ -1376,7 +1376,7 @@ export interface paths {
         post?: never;
         /**
          * 卸载主题
-         * @description 删除主题目录及其全部设置值。内置主题与当前启用的主题不可删除。
+         * @description 删除主题目录及其全部设置值。当前启用的主题不可删除。
          */
         delete: operations["themes-delete"];
         options?: never;
@@ -1435,26 +1435,6 @@ export interface paths {
          * @description 重新解析模板与设置声明，用于手工改动主题目录后立即生效。
          */
         post: operations["themes-reload"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/console/themes/{name}/restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * 把内置主题恢复出厂
-         * @description 把内置主题的磁盘副本重新解压一遍，站长对它的全部改动都会丢失。只有内置主题有此操作。
-         */
-        post: operations["themes-restore"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3655,7 +3635,6 @@ export interface components {
         View: {
             active: boolean;
             author: string;
-            builtin: boolean;
             description: string;
             hasCover: boolean;
             homepage: string;
@@ -3665,7 +3644,6 @@ export interface components {
             pageTemplates: string[] | null;
             repo: string;
             settingGroups: string[] | null;
-            source: string;
             templates: components["schemas"]["TemplateStatus"][] | null;
             version: string;
         };
@@ -9124,65 +9102,6 @@ export interface operations {
             };
         };
     };
-    "themes-restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description 主题标识 */
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["View"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Unprocessable Entity */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
     "themes-settings-list": {
         parameters: {
             query?: never;
@@ -11174,8 +11093,17 @@ export interface operations {
                     "application/json": components["schemas"]["ActiveBody"];
                 };
             };
-            /** @description Error */
-            default: {
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

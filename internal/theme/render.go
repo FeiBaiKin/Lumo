@@ -102,6 +102,10 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 // 直接写 ResponseWriter 会留下半个页面且已经发了 200，客户端无从判断。
 func (r *Renderer) Render(w http.ResponseWriter, req *http.Request, status int, name string, ctx *Context) {
 	loaded := r.registry.Active()
+	if loaded == nil {
+		r.renderNoTheme(w, req)
+		return
+	}
 	engine := loaded.Engine()
 
 	r.fillCSRF(w, req, ctx)
@@ -284,9 +288,29 @@ const fallbackErrorPage = `<!doctype html>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
 background:#f7f8f7;color:#1a1d1a;font:16px/1.75 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
 main{max-width:32em;padding:2rem}h1{font-size:1.25rem;font-weight:600;margin:0 0 .5rem}
-p{margin:0;color:#5a615a}</style></head>
+p{margin:0;color:#5a615a}a{color:#1a1d1a}</style></head>
 <body><main><h1>页面暂时无法显示</h1>
 <p>当前主题的模板存在问题，站点管理员可在后台查看详情。</p></main></body></html>`
+
+const noActiveThemePage = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>尚未启用主题</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#f7f8f7;color:#1a1d1a;font:16px/1.75 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:32em;padding:2rem}h1{font-size:1.25rem;font-weight:600;margin:0 0 .5rem}
+p{margin:0;color:#5a615a}a{color:#1a1d1a}</style></head>
+<body><main><h1>尚未安装或启用任何主题</h1>
+<p>请前往 <a href="/console/themes">管理后台</a> 上传并启用主题，或将主题目录放入 themes/ 后重启服务。</p></main></body></html>`
+
+func (r *Renderer) renderNoTheme(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	if req.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write([]byte(noActiveThemePage))
+}
 
 // NewContext 组装一个页面上下文的公共部分。
 func (r *Renderer) NewContext(ctx context.Context, req *http.Request, kind string) (*Context, error) {
@@ -294,38 +318,37 @@ func (r *Renderer) NewContext(ctx context.Context, req *http.Request, kind strin
 	site := r.siteContext(ctx)
 
 	themeCtx := ThemeContext{
-		Name:          loaded.Manifest.Name,
-		Label:         loaded.Manifest.Label,
-		Version:       loaded.Manifest.Version,
-		AssetsBase:    r.assetsBase + "/" + loaded.Manifest.Name,
-		AssetsVersion: loaded.AssetVersion,
-		Settings:      map[string]map[string]any{},
+		Settings: map[string]map[string]any{},
 	}
-	if r.themeCfg != nil {
-		// 缓存合并后的结果：合并会原地改写嵌套的值，库里读出的原值不能在请求之间共用。
-		// 键里带上编译后设置的地址，开发模式下改了 settings.yaml 重新加载，缺省值跟着换。
-		var shared *sharedCache
-		if r.store != nil {
-			shared = r.store.shared
-		}
-		key := fmt.Sprintf("theme.settings:%s:%p", loaded.Manifest.Name, loaded.settings)
-		effective, err := remember(shared, key, func() (map[string]map[string]any, error) {
-			stored, err := r.themeCfg.Load(ctx, loaded.Manifest.Name)
+	if loaded != nil {
+		themeCtx.Name = loaded.Manifest.Name
+		themeCtx.Label = loaded.Manifest.Label
+		themeCtx.Version = loaded.Manifest.Version
+		themeCtx.AssetsBase = r.assetsBase + "/" + loaded.Manifest.Name
+		themeCtx.AssetsVersion = loaded.AssetVersion
+		if r.themeCfg != nil {
+			var shared *sharedCache
+			if r.store != nil {
+				shared = r.store.shared
+			}
+			key := fmt.Sprintf("theme.settings:%s:%p", loaded.Manifest.Name, loaded.settings)
+			effective, err := remember(shared, key, func() (map[string]map[string]any, error) {
+				stored, err := r.themeCfg.Load(ctx, loaded.Manifest.Name)
+				if err != nil {
+					return nil, err
+				}
+				return loaded.settings.effectiveSettings(stored), nil
+			})
 			if err != nil {
-				return nil, err
+				if r.logger != nil {
+					r.logger.Warn("读取主题设置失败，使用缺省值", slog.Any("error", err))
+				}
+				effective = loaded.settings.effectiveSettings(map[string]map[string]any{})
 			}
-			return loaded.settings.effectiveSettings(stored), nil
-		})
-		if err != nil {
-			// 读不到主题设置就用缺省值：一次设置读取失败不该让整站不可访问。
-			if r.logger != nil {
-				r.logger.Warn("读取主题设置失败，使用缺省值", slog.Any("error", err))
-			}
-			effective = loaded.settings.effectiveSettings(map[string]map[string]any{})
+			themeCtx.Settings = effective
+		} else {
+			themeCtx.Settings = loaded.settings.effectiveSettings(nil)
 		}
-		themeCtx.Settings = effective
-	} else {
-		themeCtx.Settings = loaded.settings.effectiveSettings(nil)
 	}
 
 	return &Context{

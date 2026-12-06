@@ -1,7 +1,7 @@
 # Lumo
 
-用 Go 编写的现代化开源 CMS，单一静态二进制：后台是 `go:embed` 进二进制的 React SPA，
-访客前台由服务端模板渲染主题，目标是形成主题与插件生态。
+用 Go 编写的现代化开源 CMS：静态编译的服务端二进制配合外置的 `web/`（React SPA 后台）、
+`themes/`（服务端模板渲染访客前台）与 `plugins/`（WASM 插件沙箱），便于主题更换与插件扩展。
 
 > **1.0 正式版已发布**（[Releases](https://github.com/FeiBaiKin/Lumo/releases)），
 > 官网 [lumo.xzji.top](https://lumo.xzji.top) 就是用 Lumo 自己搭的，每个新版本都跟着升级。
@@ -12,8 +12,8 @@
 
 - **内容**：文章与页面（状态机 / 置顶 / 可见性 / 修订历史）、树形分类、标签、评论（审核 / 反垃圾）、附件、菜单
 - **双内容格式**：Markdown 与规范 HTML 一等公民（`rawType` 区分），块编辑器 TipTap v3 与 Markdown 编辑器 Milkdown 7
-- **主题系统**：zip 上传即切换，`html/template` + layout/partial 约定；必需模板只有四个，缺失整页回退内置主题
-- **内置主题「墨 Ink」**：为中文长文阅读设计；自托管思源宋体与 GSAP + Lenis 动效，无任何 CDN 依赖。首页由模块拼成，既有博客件（轮播 / 公告 / 分类 / 标签…）也有落地页件（主视觉 / 特性网格 / 图文展示 / 命令块），**同一个主题既能当博客也能当产品站**
+- **主题系统**：外置在 `themes/` 目录下，zip 上传即安装切换，`html/template` + layout/partial 约定
+- **默认主题「墨 Ink」**：随包附带于 `themes/ink/`，为中文长文阅读设计；自托管思源宋体与 GSAP + Lenis 动效，无任何 CDN 依赖。首页由模块拼成，既有博客件（轮播 / 公告 / 分类 / 标签…）也有落地页件（主视觉 / 特性网格 / 图文展示 / 命令块），**同一个主题既能当博客也能当产品站**
 - **认证与权限**：会话 Cookie + CSRF、PAT（scope 只能收窄，空 scope 无权限）、argon2id、自定义角色与所有权（`_any`）规则、登录限流
 - **访客账户**：可选开放注册，邮箱验证 / 找回密码 / 账户页、收藏与「我的收藏」；表单全部原生提交，**关掉 JavaScript 也能用**
 - **内容安全**：正文按权限净化（`content:unsafe_html` 默认仅管理员），评论一律转义后有限富化
@@ -22,7 +22,7 @@
 - **SEO**：`robots.txt` / `sitemap.xml` / `feed.xml` / `atom.xml` + canonical / OpenGraph / JSON-LD
 - **插件系统**：zip 上传即装，能力逐项写进清单、**启用时列给站长确认**；后端是编译成 WebAssembly 的 Go 代码，跑在 [wazero](https://wazero.io) 沙箱里。订阅钩子、声明自己的数据、提供接口、往前台与后台加东西，插件之间可以声明依赖
 - **安装与运维**：没配数据库时启动即进入浏览器安装向导；后台可查看、筛选、下载运行日志
-- **在线升级**：后台「关于」页检查并安装新版本，校验 SHA-256、自检新二进制、备份旧版本后替换并自动重启
+- **在线升级**：后台「关于」页检查并安装新版本，校验 SHA-256、自检新二进制、备份旧版本后同步更新二进制与 `web/dist` 前端静态资源并自动重启（不覆盖 `themes/` 与 `plugins/`）
 - **REST API**：Console / Public / Extension 三平面，OpenAPI 3.1 由 Go 代码生成，Console 的 TS 类型自动生成
 - **模块化**：16 个功能模块以「编译期插件」形态组织，各自持有迁移与独立版本表
 
@@ -72,7 +72,7 @@ export LUMO_DATABASE_DSN="mysql://user:password@127.0.0.1:3306/lumo?tls=false"
 
 ```bash
 mkdir lumo && cd lumo
-tar -xzf ../lumo_<版本>_linux_amd64.tar.gz   # 包里没有外层目录，解出来就是 lumo、LICENSE、README.md
+tar -xzf ../lumo_<版本>_linux_amd64.tar.gz   # 解出 lumo、web/dist、themes/ink、LICENSE、README.md
 ./lumo serve
 ```
 
@@ -82,8 +82,7 @@ tar -xzf ../lumo_<版本>_linux_amd64.tar.gz   # 包里没有外层目录，解�
 它会明确告诉你这是在**接管**而不是新建。
 
 装完服务会自己重启进入正常模式并永久关闭向导（再次调用安装接口返回 409），
-**不需要手动重启进程**。前端产物已编译进二进制，`data/` 下的主题、上传、缓存等
-目录在首次启动时自动建好。
+**不需要手动重启进程**。`data/` 下的上传、缓存、日志等目录与 `themes/`、`plugins/` 在启动时自动确保就绪。
 
 数据库连接串保存在 `data/install.json`（权限 `0600`，含口令），**备份时请连
 `data/` 一起备份**。
@@ -335,7 +334,7 @@ React SPA（`/console/`），侧栏七组导航：仪表盘 / 内容 / 媒体 / 
 - 错误一律为 RFC 9457 `application/problem+json`；校验失败 422 逐条列 `errors`；请求体未知字段拒绝
 - 列表统一 offset 分页：`page` / `size`（默认 20、上限 100），响应 `items` / `page` / `size` / `total`
 - 根路径另有四份非 JSON 文档：`/robots.txt`、`/sitemap.xml`、`/feed.xml`（RSS 2.0）、`/atom.xml`（Atom 1.0）
-- Console 的 TS 类型由规范生成、不手写：`task console:api` 导出规范并生成 `schema.d.ts`
+- Console 的 TS 类型由规范生成、不手写：`task web:api` 导出规范并生成 `schema.d.ts`
   （规范与生成物都进版本库，前端构建不依赖后端在跑）
 
 ## 认证与安全
@@ -368,7 +367,8 @@ SMTP 口令与 S3 访问密钥在后台「设置 → 邮件发送 / 附件存储
 - `database` — 连接池与启动时自动迁移（`--no-migrate` 可关）
 - `log` — 级别、格式（text / json）、是否同时写文件与日志的保留天数
 - `update` — 在线升级：总开关、自动检查间隔、更新源仓库、备份保留份数
-- `dataDir` — 运行时工作目录（`themes` / `uploads` / `cache` / `logs` / `backups`）
+- `webDir` / `themesDir` / `pluginsDir` — 外置前端静态产物（默认 `./web/dist`）、主题（`./themes`）与插件（`./plugins`）目录
+- `dataDir` — 运行时数据目录（`uploads` / `cache` / `logs` / `backups`）
 
 日志默认**同时写控制台与文件**：控制台那一路保持 `log.format` 指定的格式，
 供 `docker logs` 与 `journalctl` 使用；文件那一路一律 JSON，按天切割写入
@@ -382,18 +382,16 @@ SMTP 口令与 S3 访问密钥在后台「设置 → 邮件发送 / 附件存储
 
 ```bash
 task                   # 列出所有任务
-task all               # 全量构建（Console 前端 + 后端）
-task run -- serve      # 直接运行后端（不构建前端）
-task console:dev       # Console 开发服务器（HMR，代理到 :8080）
+task all               # 全量构建（前端 web/dist + 后端二进制）
+task run -- serve      # 直接运行后端
+task web:dev           # 前端开发服务器（HMR，代理到 :8080）
 task test              # Go 测试（集成测试需 LUMO_TEST_DSN）
 task check             # 提交前自检：格式化 + vet + lint + 测试
-task console:lint      # Biome + tsc --noEmit
-task console:api       # 重新导出 OpenAPI 规范并生成 TS 类型（需 LUMO_DATABASE_DSN）
+task web:lint          # Biome + tsc --noEmit
+task web:api           # 重新导出 OpenAPI 规范并生成 TS 类型
 ```
 
-Console 技术栈为 Vite 6 + React 19 + TS strict + Tailwind v4 + Radix UI + TanStack Query。
-`internal/console/dist` 由 `task console:build` 在构建前自动清理（保留 `.gitkeep`）；
-直接 `npm run build` 会绕过清理，构建 Console 请走 Task 任务。
+前端（`web/`）技术栈为 Vite 6 + React 19 + TS strict + Tailwind v4 + Radix UI + TanStack Query，构建输出至 `web/dist`（运行期由服务端直接从磁盘读取）。
 
 **测试**只守最容易出事、又最难靠人工走查发现的地方：正文净化、评论转义、访问令牌与权限、
 zip 安全解压、升级前的校验和与挂载判定，以及按 `serve` 同一条装配路径搭起整站的关键流程。
@@ -436,25 +434,25 @@ internal/
   install/         首次安装向导：没有数据库连接时接管启动，装完写入 data/install.json 后自动重启
   secret/          凭据加密保管（AES-256-GCM），口令类设置加密入库后接口不回传明文
   config/ database/ migrate/ logging/ httpx/ server/ workdir/ version/ slug/
-  console/         SPA 的 go:embed 目标（dist/ 不进库）
+  console/         管理后台 SPA 静态资源磁盘服务与路由回退
   media/ taxonomy/ content/ settings/ comment/ favorite/ mail/ menu/ seo/   功能模块
   plugin/          插件系统：包格式与生命周期、wazero 运行时、钩子分发、接口与前台插槽、依赖
   pkgzip/          主题与插件共用的 zip 安全解压
   logs/            后台日志页的读取端：从 dataDir/logs 的 JSON 行里查询、下载
-  update/          在线升级：查 GitHub Releases、校验下载、备份替换与自重启
+  update/          在线升级：查 GitHub Releases、校验下载、备份替换二进制与 web/dist 并自重启
   form/            声明式表单 DSL：设置分组的 Go 侧声明与 settings.yaml 反解
   extension/       Extension 平面的通用 CRUD：插件声明的自定义数据模型
   search/          全文搜索：Go 侧二元组分词 + FULLTEXT 索引与后台对账
-  theme/           主题系统：模板引擎、主题包、前台路由、主题设置
-    builtin/ink/   内置默认主题「墨」，go:embed 进二进制，同时是所有主题的回退
+  theme/           主题系统：模板引擎、外部主题包加载、前台路由、主题设置
 migrations/        核心 goose SQL 迁移
-console/           Vite + React + TypeScript 后台前端
+web/               Vite + React + TypeScript 后台前端（构建产物在 web/dist/）
   openapi/         导出的 OpenAPI 规范（生成物，进库）
   src/api/         从规范生成的类型与 openapi-fetch 客户端
   src/components/  UI 原语、实体列表系统、表单引擎、两个编辑器、应用外壳
   src/pages/       七组导航对应的页面
   src/styles/      三层设计 token（primitive → semantic → component）
-data/themes/       运行时装第三方主题的位置（不进库，由 workdir 创建）
+themes/            外置主题目录（含默认附带主题 themes/ink/）
+plugins/           外置插件目录
 sdk/go/            插件 SDK（独立模块），插件作者用它编译 WebAssembly 后端
 examples/plugins/  三个示例插件的源码（独立模块），build.sh 编 wasip1 包并打 zip
 deploy/            Dockerfile（源码构建）、Dockerfile.goreleaser（发布装箱）

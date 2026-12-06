@@ -387,10 +387,10 @@ func (s *Service) checks() []Check {
 		})
 	}
 
-	built := console.Built()
-	detail := "前端产物已嵌入"
+	built := console.Built(s.cfg.WebDir)
+	detail := console.ResolveDir(s.cfg.WebDir)
 	if !built {
-		detail = "前端未构建，请用 task console:build 重新编译后再安装"
+		detail = fmt.Sprintf("未找到前端产物（%s），请先执行 task web:build", s.cfg.WebDir)
 	}
 	checks = append(checks, Check{Key: "console", Label: "管理后台可用", OK: built, Detail: detail})
 

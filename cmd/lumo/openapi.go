@@ -2,14 +2,12 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/FeiBaiKin/lumo/internal/app"
 	"github.com/FeiBaiKin/lumo/internal/config"
@@ -20,14 +18,10 @@ import (
 	"github.com/FeiBaiKin/lumo/internal/version"
 )
 
-// specTimeout 是导出规范的整体超时，实际耗时只有一次数据库连接。
-const specTimeout = 30 * time.Second
-
-// runOpenAPI 导出 OpenAPI 规范，供 Console 生成 TypeScript 客户端。
+// runOpenAPI 导出 OpenAPI 规范，供前端生成 TypeScript 客户端。
 //
-// 不监听端口，但仍**需要数据库连接**：各模块的 Routes 在拿不到 DB 时不注册任何接口，
-// 没有连接就会导出一份只剩核心端点的空壳规范——那比导出失败更难发现。
-// 走的是与 serve 相同的注册路径（core.registerAPI），规范与实际服务的接口逐条一致。
+// 走与 serve 完全相同的注册路径（registerAPI）；装配阶段不访问数据库，
+// 用占位句柄让各模块完整挂载全部接口。
 func runOpenAPI(args []string) error {
 	fs := flag.NewFlagSet("openapi", flag.ContinueOnError)
 	configPath := fs.String("config", "", "配置文件路径，默认按序尝试 ./config.yaml、./config.yml")
@@ -41,19 +35,8 @@ func runOpenAPI(args []string) error {
 	if err != nil {
 		return err
 	}
-	// 日志一律丢弃：规范可能写到标准输出，混进日志行就不是合法 JSON 了。
 	logger := logging.New(io.Discard, logging.Options{Level: cfg.Log.Level, Format: cfg.Log.Format})
-
-	if dsnErr := cfg.RequireDSN(); dsnErr != nil {
-		return dsnErr
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), specTimeout)
-	defer cancel()
-	db, err := database.Open(ctx, cfg.Database, false)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = db.Close() }()
+	db := database.NewStub()
 
 	core := newCoreStack(db, cfg.Server.SecureCookies, logger)
 	_, planes := server.NewRouter(&server.Options{
@@ -62,6 +45,7 @@ func runOpenAPI(args []string) error {
 		Version:       version.Get().Version,
 		MaxBodySize:   cfg.Server.MaxBodySize,
 		MaxUploadSize: cfg.Server.MaxUploadSize,
+		WebDir:        cfg.WebDir,
 	})
 	application := app.New(&app.Options{Config: cfg, DB: db, Logger: logger, Router: planes})
 	// 安装向导的端点也要进规范：Console 的 TS 类型从它生成，缺了就只能手写。

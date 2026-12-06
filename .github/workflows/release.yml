@@ -50,13 +50,12 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # .goreleaser.yaml 的 before.hooks 里要跑 npm ci 与 npm run build，
-      # 前端产物必须在 Go 构建前就位，否则 go:embed 嵌进去的是空目录。
+      # .goreleaser.yaml 的 before.hooks 里构建前端静态资源 web/dist 并打进归档与镜像。
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: console/package-lock.json
+          cache-dependency-path: web/package-lock.json
 
       # 多架构镜像走 buildx。GoReleaser 官方要求一个支持多平台的 builder，
       # 并在 setup 步骤里一并装 binfmt（即 QEMU）。本项目两份 Dockerfile 里凡有 RUN 的

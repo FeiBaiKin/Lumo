@@ -26,7 +26,7 @@ import { Database, Info, RefreshCw, Server } from "lucide-react";
  *   - 在线升级（有新版本时，这是整页最有行动价值的一块，故排在最前）
  *   - 版本与构建信息（提 issue 时要贴的就是它）
  *   - 全文搜索索引的状态与重建入口
- *   - 运行形态（单一二进制、数据库、许可证）
+ *   - 运行形态（服务端二进制 + 外置前端/主题/插件、数据库、许可证）
  *
  * 构建信息取自需登录的 `/api/v1/console/build`。`/healthz` 是免认证的探活端点，
  * 只带版本号，这里仅用它点亮「运行正常」。
@@ -232,8 +232,8 @@ export function AboutPage() {
           <CardBody className="flex flex-col gap-2 text-sm text-ink-muted">
             <p className="flex items-start gap-2">
               <Server aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-              Go 单一静态二进制，MySQL / MariaDB 数据库；后台界面经 go:embed
-              编译进同一份二进制。
+              Go 静态服务端二进制 + 外置静态目录（web / themes /
+              plugins），MySQL / MariaDB 数据库。
             </p>
             <p className="flex items-start gap-2">
               <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0" />

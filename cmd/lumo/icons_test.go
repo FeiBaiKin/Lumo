@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// 图标名的契约：后端、内置主题、示例插件与插件文档里写到的图标名，都得是后台
-// console/src/lib/icons.ts 登记过的。两侧之间没有编译期约束，写错了界面只会悄悄显示成方块。
+// 图标名的契约：后端、主题、示例插件与插件文档里写到的图标名，都得是后台
+// web/src/lib/icons.ts 登记过的。两侧之间没有编译期约束，写错了界面只会悄悄显示成方块。
 func TestIconNamesAreRegistered(t *testing.T) {
 	root := filepath.Join("..", "..")
 	registered := registeredIcons(t, root)
@@ -39,7 +39,7 @@ func TestIconNamesAreRegistered(t *testing.T) {
 	goIcon := regexp.MustCompile(`Icon:\s+"([a-z0-9-]+)"`)
 	yamlIcon := regexp.MustCompile(`(?m)^\s*icon:\s*([a-z0-9-]+)\s*$`)
 	scan("internal", []string{".go"}, goIcon)
-	scan(filepath.Join("internal", "theme", "builtin"), []string{".yaml"}, yamlIcon)
+	scan("themes", []string{".yaml"}, yamlIcon)
 	scan("examples", []string{".yaml"}, yamlIcon)
 	scan("docs", []string{".md"}, yamlIcon)
 	if len(uses) == 0 {
@@ -78,7 +78,7 @@ func TestIconNamesAreRegistered(t *testing.T) {
 // registeredIcons 读出 icons.ts 里 ICONS 登记表的键。
 func registeredIcons(t *testing.T, root string) map[string]bool {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, "console", "src", "lib", "icons.ts"))
+	data, err := os.ReadFile(filepath.Join(root, "web", "src", "lib", "icons.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}

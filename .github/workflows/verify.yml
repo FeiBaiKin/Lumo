@@ -20,8 +20,8 @@ env:
   CGO_ENABLED: "0"
 
 jobs:
-  console:
-    name: Console（lint / typecheck / build）
+  web:
+    name: Web（lint / typecheck / build）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -30,31 +30,23 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: console/package-lock.json
+          cache-dependency-path: web/package-lock.json
 
       - name: 安装依赖
-        working-directory: console
+        working-directory: web
         run: npm ci
 
       - name: Biome 检查
-        working-directory: console
+        working-directory: web
         run: npm run lint
 
       - name: 类型检查
-        working-directory: console
+        working-directory: web
         run: npm run typecheck
 
       - name: 构建
-        working-directory: console
+        working-directory: web
         run: npm run build
-
-      # 供 build 作业复用，验证 go:embed 能嵌入真实产物。
-      - name: 上传 Console 产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: console-dist
-          path: internal/console/dist
-          retention-days: 1
 
   lint:
     name: Go lint
@@ -107,9 +99,8 @@ jobs:
         run: go test -tags nodynamic -count=1 ./...
 
   build:
-    name: 构建（含嵌入 Console）
+    name: 构建后端与示例插件
     runs-on: ubuntu-latest
-    needs: console
     steps:
       - uses: actions/checkout@v5
 
@@ -117,12 +108,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-
-      - name: 取回 Console 产物
-        uses: actions/download-artifact@v4
-        with:
-          name: console-dist
-          path: internal/console/dist
 
       - name: 构建
         run: go build -tags nodynamic -trimpath -ldflags="-s -w" -o lumo ./cmd/lumo

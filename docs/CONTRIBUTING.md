@@ -47,7 +47,7 @@ task all
 
 后端在 8080，前台在 `/`，后台在 `/console/`。
 
-改前端时用 `task console:dev` 起 Vite 开发服务器（带 HMR），它会把接口请求代理到后端；
+改前端时用 `task web:dev` 起 Vite 开发服务器（带 HMR），它会把接口请求代理到后端；
 后端仍需 `task run` 或 `./lumo serve` 单独跑着。
 
 `task` 不带参数会列出全部任务。常用的几个：
@@ -59,15 +59,15 @@ task all
 | `task run` | 本地运行后端 |
 | `task test` | Go 测试；集成测试需 `LUMO_TEST_DSN`（库名须含 test，见下） |
 | `task check` | **提交前自检**：fmt + vet + golangci-lint + 测试 |
-| `task console:dev` | Console 开发服务器（HMR） |
-| `task console:build` | 构建 Console 到 `internal/console/dist` |
-| `task console:lint` | Console 检查：Biome + tsc |
-| `task console:api` | 导出 OpenAPI 并重新生成 TS 客户端类型 |
+| `task web:dev` | 前端开发服务器（HMR） |
+| `task web:build` | 构建前端到 `web/dist` |
+| `task web:lint` | 前端检查：Biome + tsc |
+| `task web:api` | 导出 OpenAPI 并重新生成 TS 客户端类型 |
 
 ## 提交前必须跑
 
 ```bash
-task check && task console:lint
+task check && task web:lint
 ```
 
 两条都要是绿的。CI 跑的是同一套检查（见 [.github/workflows/verify.yml](.github/workflows/verify.yml)）。
@@ -103,18 +103,18 @@ task test
 - 迁移只增不改：已合并的迁移文件不要回头编辑，新增一个文件。
 - 5xx 响应不回传内部细节，错误只记日志。
 
-### 前端（console/）
+### 前端（web/）
 
 - Biome 管格式化与 lint，TypeScript 开 `strict`。
-- **接口类型不手写**：改完后端接口后跑 `task console:api` 重新生成
-  `console/src/api/` 下的类型与客户端。手写两遍类型是生态项目的慢性病。
+- **接口类型不手写**：改完后端接口后跑 `task web:api` 重新生成
+  `web/src/api/` 下的类型与客户端。手写两遍类型是生态项目的慢性病。
 - **颜色、间距、字号一律走设计 token**，组件里出现裸色值就是缺陷。
-  三层 token 定义在 [console/src/styles/tokens.css](console/src/styles/tokens.css)
+  三层 token 定义在 [web/src/styles/tokens.css](../web/src/styles/tokens.css)
   （primitive → semantic → component）。
-- 设置类界面复用统一的声明式表单引擎（`console/src/components/form/`），
+- 设置类界面复用统一的声明式表单引擎（`web/src/components/form/`），
   不要为某一处设置单写一套界面。
 
-### 主题（internal/theme/builtin/ink/）
+### 主题（themes/ink/）
 
 - 模板只消费服务端渲染好的内容，不在模板里加工 HTML。
 - 除 `.Post.Content` 外，任何用户可控的值都**直接输出**，绝不 `safeHTML`。
@@ -142,8 +142,8 @@ scope 用模块名（`theme` / `console` / `auth` / `account` / `media` …）�
 - 从 `main` 开分支，一个 PR 只做一件事。
 - PR 描述里说明：改了什么、为什么这么改、怎么验证的。
 - 涉及界面的改动请附截图（亮色与暗色各一张）。
-- 不要在 PR 里附带生成物：`internal/console/dist/` 不入库，
-  `console/openapi/` 与 `console/src/api/` 是生成的，只有在接口确实变了时才提交。
+- 不要在 PR 里附带生成物：`web/dist/` 不入库，
+  `web/openapi/` 与 `web/src/api/` 是生成的，只有在接口确实变了时才提交。
 
 ## 许可证
 

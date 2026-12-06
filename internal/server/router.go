@@ -50,6 +50,8 @@ type Options struct {
 	MaxUploadSize int64
 	// UploadsDir 非空时把该目录以静态文件形式挂在 /uploads 下，供本地存储的附件访问。
 	UploadsDir string
+	// WebDir 是 Console 前端静态文件目录；为空时使用默认路径 ./web/dist。
+	WebDir string
 	// FallbackRootToConsole 为真时把根路径重定向到 Console。
 	//
 	// 仅供没有装配主题模块的场景（路由骨架测试、未来的纯 API 模式）使用：
@@ -124,7 +126,7 @@ func NewRouter(opts *Options) (root chi.Router, planes *api.Planes) {
 
 	// Console SPA。根路径不在这里注册：阶段 4 起它属于主题渲染的访客前台，
 	// 由 theme 模块在全部模块注册之后挂载（见 serve.go）。
-	consoleHandler := console.Handler()
+	consoleHandler := console.Handler(opts.WebDir)
 	if opts.InstallRedirect != "" {
 		consoleHandler = redirectEntry(consoleHandler, console.MountPath, opts.InstallRedirect)
 		root.Get("/", redirectTo(opts.InstallRedirect))

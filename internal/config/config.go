@@ -34,7 +34,13 @@ type Config struct {
 	Database DatabaseConfig `yaml:"database"`
 	Log      LogConfig      `yaml:"log"`
 	Update   UpdateConfig   `yaml:"update"`
-	// DataDir 是运行时工作目录，内含 themes/uploads/cache/logs/backups。
+	// WebDir 是后台前端静态资源目录（LUMO_WEB_DIR）。
+	WebDir string `yaml:"webDir"`
+	// ThemesDir 是主题目录（LUMO_THEMES_DIR）。
+	ThemesDir string `yaml:"themesDir"`
+	// PluginsDir 是插件目录（LUMO_PLUGINS_DIR）。
+	PluginsDir string `yaml:"pluginsDir"`
+	// DataDir 是运行时数据目录，内含 uploads/cache/logs/backups（LUMO_DATA_DIR）。
 	DataDir string `yaml:"dataDir"`
 }
 
@@ -181,7 +187,10 @@ func Default() Config {
 			Repo:          DefaultUpdateRepo,
 			KeepBackups:   3,
 		},
-		DataDir: "./data",
+		WebDir:     "./web/dist",
+		ThemesDir:  "./themes",
+		PluginsDir: "./plugins",
+		DataDir:    "./data",
 	}
 }
 
@@ -258,6 +267,9 @@ func applyEnv(cfg *Config, env getenv) error {
 		"DATABASE_DSN":    &cfg.Database.DSN,
 		"LOG_LEVEL":       &cfg.Log.Level,
 		"LOG_FORMAT":      &cfg.Log.Format,
+		"WEB_DIR":         &cfg.WebDir,
+		"THEMES_DIR":      &cfg.ThemesDir,
+		"PLUGINS_DIR":     &cfg.PluginsDir,
 		"DATA_DIR":        &cfg.DataDir,
 		"UPDATE_REPO":     &cfg.Update.Repo,
 		"UPDATE_TOKEN":    &cfg.Update.Token,
@@ -390,6 +402,15 @@ func (c *Config) Validate() error {
 	}
 	if !validFormats[strings.ToLower(c.Log.Format)] {
 		errs = append(errs, fmt.Errorf("log.format 必须是 text/json，实际 %q", c.Log.Format))
+	}
+	if c.WebDir == "" {
+		errs = append(errs, errors.New("webDir 不能为空"))
+	}
+	if c.ThemesDir == "" {
+		errs = append(errs, errors.New("themesDir 不能为空"))
+	}
+	if c.PluginsDir == "" {
+		errs = append(errs, errors.New("pluginsDir 不能为空"))
 	}
 	if c.DataDir == "" {
 		errs = append(errs, errors.New("dataDir 不能为空"))

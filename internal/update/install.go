@@ -3,8 +3,10 @@ package update
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,18 +17,10 @@ import (
 // binaryStem 是发布产物里主程序的名字，与 .goreleaser.yaml 的 binary 一致。
 const binaryStem = "lumo"
 
-// binaryPerm 是主程序文件的权限。0o755 而非 0o750：
-// 部署里「装的人」与「跑的人」常常不是同一个账号（root 装、lumo 跑）。
 const binaryPerm os.FileMode = 0o755
-
-// backupPerm 是备份文件的权限。备份躺在工作目录里，只该由跑服务的账号读写。
 const backupPerm os.FileMode = 0o700
-
-// selfCheckTimeout 是新版本自检的期限。只是跑一次 version 子命令，
-// 拖到 20 秒还没结果说明这个二进制根本不能用。
 const selfCheckTimeout = 20 * time.Second
 
-// exeExt 返回当前平台可执行文件的扩展名。
 func exeExt() string {
 	if runtime.GOOS == "windows" {
 		return ".exe"
@@ -34,36 +28,33 @@ func exeExt() string {
 	return ""
 }
 
-// binaryName 返回当前平台主程序的文件名。
 func binaryName() string { return binaryStem + exeExt() }
 
-// Installer 把下载好的发布包换成正在运行的这份二进制。
-//
-// 顺序是「解包 → 自检 → 备份 → 替换」，每一步失败都不留下半成品：
-// 一次装坏的升级意味着站点起不来，而那时站长手上只剩 SSH。
+// Installer 把下载好的发布包替换到当前主程序与外部前端目录（不覆盖 themes 与 plugins）。
 type Installer struct {
 	env       Environment
 	backupDir string
+	webDir    string
 }
 
-// NewInstaller 构造安装器。
-func NewInstaller(env Environment, backupDir string) *Installer {
-	return &Installer{env: env, backupDir: backupDir}
+// NewInstaller 构造安装器。webDir 非空时同步更新前端静态资源目录。
+func NewInstaller(env Environment, backupDir string, webDir ...string) *Installer {
+	var targetWeb string
+	if len(webDir) > 0 {
+		targetWeb = webDir[0]
+	}
+	return &Installer{env: env, backupDir: backupDir, webDir: targetWeb}
 }
 
 // Install 安装一个已经过校验和核对的发布包，返回备份文件名。
-//
-// expect 是期望装上的版本，用于自检时核对——发布包名字对不代表里面的东西对。
 func (i *Installer) Install(ctx context.Context, archivePath string, expect Version, currentVersion string) (string, error) {
 	staged, err := i.stage(archivePath)
 	if err != nil {
 		return "", err
 	}
-	// 从这里到替换成功之间的任何失败都必须把暂存文件清掉，
-	// 否则程序目录里会攒下一堆没人认得的 .lumo-new-*。
-	committed := false
+	binCommitted := false
 	defer func() {
-		if !committed {
+		if !binCommitted {
 			_ = os.Remove(staged)
 		}
 	}()
@@ -72,26 +63,43 @@ func (i *Installer) Install(ctx context.Context, archivePath string, expect Vers
 		return "", checkErr
 	}
 
+	var stagedWeb string
+	webCommitted := false
+	if i.webDir != "" {
+		stagedWeb, err = i.stageWeb(archivePath)
+		if err != nil {
+			return "", err
+		}
+		defer func() {
+			if !webCommitted {
+				_ = os.RemoveAll(stagedWeb)
+			}
+		}()
+	}
+
 	backup, err := i.backup(currentVersion)
 	if err != nil {
 		return "", err
 	}
 
 	if replaceErr := replaceExecutable(staged, i.env.Executable); replaceErr != nil {
-		// 替换失败时把备份也删掉：它对应的还是正在跑的这个版本，留着只会让
-		// 备份列表里出现一份与当前完全相同的文件，误导下一次排障。
 		_ = os.Remove(filepath.Join(i.backupDir, backup))
 		return "", replaceErr
 	}
-	committed = true
+	binCommitted = true
+
+	if stagedWeb != "" {
+		if webErr := replaceWebDir(stagedWeb, i.webDir); webErr != nil {
+			// 前端目录替换失败时尽量用刚生成的备份回滚主程序，避免前后端版本错位
+			_ = rollbackExecutable(filepath.Join(i.backupDir, backup), i.env.Executable)
+			return "", webErr
+		}
+		webCommitted = true
+	}
+
 	return backup, nil
 }
 
-// stage 把发布包里的主程序解到目标目录下的临时文件。
-//
-// 必须解到**主程序所在目录**：替换靠 rename，而 rename 跨不了文件系统，
-// 解到 data/cache 再搬过去会在「程序在 /usr/local/bin、数据在 /var/lib」这类
-// 再普通不过的布局上失败。
 func (i *Installer) stage(archivePath string) (string, error) {
 	f, err := os.CreateTemp(i.env.Dir, ".lumo-new-*"+exeExt())
 	if err != nil {
@@ -107,10 +115,80 @@ func (i *Installer) stage(archivePath string) (string, error) {
 	return staged, nil
 }
 
-// backup 把当前二进制复制一份到备份目录，返回备份文件名。
-//
-// 复制而不是移动：移动之后若替换失败，机器上就一份可执行文件也不剩了——
-// 当前进程还活着，但它的文件已经不在原位，重启即失败。多花几十 MB 磁盘换这个。
+func (i *Installer) stageWeb(archivePath string) (string, error) {
+	absWeb, err := filepath.Abs(i.webDir)
+	if err != nil {
+		return "", fmt.Errorf("解析前端目录路径: %w", err)
+	}
+	parent := filepath.Dir(absWeb)
+	if mkErr := os.MkdirAll(parent, 0o755); mkErr != nil {
+		return "", fmt.Errorf("创建前端父目录: %w", mkErr)
+	}
+	staging, err := os.MkdirTemp(parent, ".lumo-web-new-*")
+	if err != nil {
+		return "", fmt.Errorf("创建前端暂存目录: %w", err)
+	}
+	if extractErr := extractWebAssets(archivePath, staging); extractErr != nil {
+		_ = os.RemoveAll(staging)
+		return "", extractErr
+	}
+	return staging, nil
+}
+
+func replaceWebDir(staged, dst string) error {
+	absDst, err := filepath.Abs(dst)
+	if err != nil {
+		return fmt.Errorf("解析前端目录路径: %w", err)
+	}
+	oldDir := absDst + ".old"
+	_ = os.RemoveAll(oldDir)
+
+	hadOld := false
+	if _, statErr := os.Stat(absDst); statErr == nil {
+		if renameErr := os.Rename(absDst, oldDir); renameErr != nil {
+			return fmt.Errorf("备份旧前端目录: %w", renameErr)
+		}
+		hadOld = true
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("检查前端目录: %w", statErr)
+	}
+
+	if renameErr := os.Rename(staged, absDst); renameErr != nil {
+		if hadOld {
+			_ = os.Rename(oldDir, absDst)
+		}
+		return fmt.Errorf("替换前端目录: %w", renameErr)
+	}
+	if hadOld {
+		_ = os.RemoveAll(oldDir)
+	}
+	return nil
+}
+
+func rollbackExecutable(backupPath, targetExe string) error {
+	tmp := targetExe + ".rollback"
+	src, err := os.Open(backupPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, binaryPerm)
+	if err != nil {
+		return err
+	}
+	if _, copyErr := io.Copy(dst, src); copyErr != nil {
+		_ = dst.Close()
+		_ = os.Remove(tmp)
+		return copyErr
+	}
+	_ = dst.Close()
+	if replaceErr := replaceExecutable(tmp, targetExe); replaceErr != nil {
+		_ = os.Remove(tmp)
+		return replaceErr
+	}
+	return nil
+}
+
 func (i *Installer) backup(currentVersion string) (string, error) {
 	if err := os.MkdirAll(i.backupDir, 0o750); err != nil {
 		return "", fmt.Errorf("创建备份目录: %w", err)
@@ -146,11 +224,6 @@ func (i *Installer) backup(currentVersion string) (string, error) {
 	return name, nil
 }
 
-// selfCheck 运行新二进制的 version 子命令，确认它能跑、且确实是要装的那个版本。
-//
-// 这一步是整条链路上最值钱的检查：校验和只能证明「下到的东西没被改过」，
-// 证明不了它能在这台机器上运行（架构拿错、glibc 版本不合、文件被杀软掏空）。
-// 不做这步的代价是重启之后站点直接起不来，而那时已经没有界面可以操作了。
 func selfCheck(ctx context.Context, path string, expect Version) error {
 	ctx, cancel := context.WithTimeout(ctx, selfCheckTimeout)
 	defer cancel()

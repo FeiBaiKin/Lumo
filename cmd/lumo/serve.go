@@ -123,14 +123,17 @@ func newLogger(cfg config.Config) (logger *slog.Logger, closeLog func()) {
 // 这件事必须等到本函数返回、defer 里的模块与数据库都关闭之后才做。
 func runSite(cfg config.Config, logger *slog.Logger, debugSQL bool) (func() error, error) {
 	info := version.Get()
+	webBuilt := console.Built(cfg.WebDir)
 	logger.Info("启动 Lumo",
 		slog.String("version", info.Version),
 		slog.String("commit", info.Commit),
 		slog.String("addr", cfg.Server.Addr),
-		slog.Bool("consoleEmbedded", console.Built()),
+		slog.String("webDir", cfg.WebDir),
+		slog.Bool("webBuilt", webBuilt),
 	)
-	if !console.Built() {
-		logger.Warn("Console 前端未嵌入，后台界面不可用；执行 task console:build 后重新编译")
+	if !webBuilt {
+		logger.Warn("Console 前端产物不存在，后台界面不可用；请执行 task web:build 构建前端",
+			slog.String("webDir", cfg.WebDir))
 	}
 
 	dataDir, err := workdir.Init(cfg.DataDir, logger)
@@ -240,6 +243,7 @@ func assembleSite(ctx context.Context, cfg config.Config, db *database.DB, dataD
 		MaxUploadSize: cfg.Server.MaxUploadSize,
 		// 本地存储的附件由核心以静态文件提供；换成 S3 后这个目录只是空着，无害。
 		UploadsDir: filepath.Join(dataDir, media.UploadsDirName),
+		WebDir:     cfg.WebDir,
 	})
 
 	// 功能模块装配。此时只注册能力与接口，不访问数据库。

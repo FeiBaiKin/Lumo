@@ -681,3 +681,180 @@ func writeBinary(src io.Reader, dst string) error {
 	}
 	return nil
 }
+
+// 前端静态产物的解包限额。
+const (
+	maxWebFiles      = 2000
+	maxWebFileBytes  = 32 << 20
+	maxWebTotalBytes = 128 << 20
+)
+
+// extractWebAssets 从发布包里提取 web/dist/ 下的静态文件到 dstDir（不触碰 themes/ 与 plugins/）。
+func extractWebAssets(archivePath, dstDir string) error {
+	lower := strings.ToLower(archivePath)
+	switch {
+	case strings.HasSuffix(lower, ".zip"):
+		if err := extractWebFromZip(archivePath, dstDir); err != nil {
+			return err
+		}
+	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+		if err := extractWebFromTarGz(archivePath, dstDir); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("不认识的发布包格式：%s", filepath.Base(archivePath))
+	}
+
+	info, err := os.Stat(filepath.Join(dstDir, "index.html"))
+	if err != nil || info.IsDir() {
+		return errors.New("发布包里缺少前端静态资源（web/dist/index.html），已中止")
+	}
+	return nil
+}
+
+func extractWebFromZip(archivePath, dstDir string) error {
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return fmt.Errorf("打开发布包: %w", err)
+	}
+	defer func() { _ = zr.Close() }()
+
+	var files int
+	var total int64
+	for _, entry := range zr.File {
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		rel, ok, relErr := matchWebEntry(entry.Name)
+		if relErr != nil {
+			return relErr
+		}
+		if !ok {
+			continue
+		}
+		if entry.Mode()&os.ModeSymlink != 0 {
+			return errors.New("发布包内前端目录不允许包含符号链接")
+		}
+		files++
+		if files > maxWebFiles {
+			return fmt.Errorf("发布包内前端文件数量超过上限（%d）", maxWebFiles)
+		}
+		rc, openErr := entry.Open()
+		if openErr != nil {
+			return fmt.Errorf("读取发布包: %w", openErr)
+		}
+		written, writeErr := writeWebAsset(rc, dstDir, rel)
+		_ = rc.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		total += written
+		if total > maxWebTotalBytes {
+			return fmt.Errorf("发布包内前端静态资源总量超过 %d MB，已中止", maxWebTotalBytes>>20)
+		}
+	}
+	return nil
+}
+
+func extractWebFromTarGz(archivePath, dstDir string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return fmt.Errorf("打开发布包: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("解压发布包: %w", err)
+	}
+	defer func() { _ = gz.Close() }()
+
+	tr := tar.NewReader(gz)
+	var files int
+	var total int64
+	for {
+		header, nextErr := tr.Next()
+		if errors.Is(nextErr, io.EOF) {
+			break
+		}
+		if nextErr != nil {
+			return fmt.Errorf("读取发布包: %w", nextErr)
+		}
+		if header.Typeflag == tar.TypeDir {
+			continue
+		}
+		rel, ok, relErr := matchWebEntry(header.Name)
+		if relErr != nil {
+			return relErr
+		}
+		if !ok {
+			continue
+		}
+		if header.Typeflag != tar.TypeReg {
+			return errors.New("发布包内前端目录包含非常规文件")
+		}
+		files++
+		if files > maxWebFiles {
+			return fmt.Errorf("发布包内前端文件数量超过上限（%d）", maxWebFiles)
+		}
+		written, writeErr := writeWebAsset(tr, dstDir, rel)
+		if writeErr != nil {
+			return writeErr
+		}
+		total += written
+		if total > maxWebTotalBytes {
+			return fmt.Errorf("发布包内前端静态资源总量超过 %d MB，已中止", maxWebTotalBytes>>20)
+		}
+	}
+	return nil
+}
+
+// matchWebEntry 识别归档中属于 web/dist/ 的相对路径并拒绝路径穿越。
+func matchWebEntry(raw string) (rel string, matched bool, err error) {
+	norm := strings.TrimPrefix(strings.ReplaceAll(raw, "\\", "/"), "./")
+	norm = strings.TrimPrefix(norm, "/")
+	const prefix = "web/dist/"
+	switch {
+	case strings.HasPrefix(norm, prefix):
+		rel = strings.TrimPrefix(norm, prefix)
+	case strings.Contains(norm, "/"+prefix):
+		_, after, _ := strings.Cut(norm, "/"+prefix)
+		rel = after
+	default:
+		return "", false, nil
+	}
+	if rel == "" || strings.Contains(rel, ":") || strings.ContainsRune(rel, 0) {
+		return "", false, fmt.Errorf("发布包内前端文件路径非法：%q", raw)
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", false, fmt.Errorf("发布包内前端文件路径非法：%q", raw)
+		}
+	}
+	return rel, true, nil
+}
+
+func writeWebAsset(src io.Reader, dstRoot, rel string) (int64, error) {
+	target := filepath.Join(dstRoot, filepath.FromSlash(rel))
+	cleanRoot := filepath.Clean(dstRoot) + string(filepath.Separator)
+	if !strings.HasPrefix(filepath.Clean(target), cleanRoot) {
+		return 0, fmt.Errorf("前端文件路径越界：%q", rel)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return 0, fmt.Errorf("创建前端子目录: %w", err)
+	}
+	f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return 0, fmt.Errorf("创建前端文件: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	written, err := io.Copy(f, io.LimitReader(src, maxWebFileBytes+1))
+	if err != nil {
+		return 0, fmt.Errorf("写入前端文件: %w", err)
+	}
+	if written > maxWebFileBytes {
+		return 0, fmt.Errorf("单个前端文件超过 %d MB，已中止", maxWebFileBytes>>20)
+	}
+	return written, nil
+}

@@ -22,8 +22,6 @@ var (
 	ErrNotFound = errors.New("主题不存在")
 	// ErrAlreadyExists 表示同名主题已安装。
 	ErrAlreadyExists = errors.New("同名主题已存在")
-	// ErrBuiltin 表示该操作不允许作用于内置主题。
-	ErrBuiltin = errors.New("内置主题不可删除")
 )
 
 // 必需模板。缺任何一个，主题都装不上。
@@ -168,9 +166,11 @@ func collectTemplateNames(fsys fs.FS) ([]string, error) {
 
 // SetFallback 设置回退引擎：本主题缺失的模板转由它渲染。
 func (e *Engine) SetFallback(fallback *Engine) {
-	if fallback != e {
-		e.fallback = fallback
+	if fallback == e {
+		e.fallback = nil
+		return
 	}
+	e.fallback = fallback
 }
 
 // Has 报告本主题自身是否提供该页面模板（不含回退）。

@@ -7,6 +7,8 @@ package database
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -218,6 +220,20 @@ func MapSSLModeToTLS(mode string) string {
 func (db *DB) SQLDB() *sql.DB {
 	return db.DB.DB
 }
+
+// NewStub 返回仅用于路由与规范装配、不发起任何网络连接的占位句柄。
+func NewStub() *DB {
+	sqldb := sql.OpenDB(stubConnector{})
+	return &DB{DB: bun.NewDB(sqldb, mysqldialect.New())}
+}
+
+type stubConnector struct{}
+
+func (stubConnector) Connect(context.Context) (driver.Conn, error) {
+	return nil, errors.New("stub database connector")
+}
+
+func (stubConnector) Driver() driver.Driver { return mysql.MySQLDriver{} }
 
 // Version 返回服务端版本串，用于启动日志与诊断。
 func (db *DB) Version(ctx context.Context) (string, error) {

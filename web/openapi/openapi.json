@@ -4348,9 +4348,6 @@
           "author": {
             "type": "string"
           },
-          "builtin": {
-            "type": "boolean"
-          },
           "description": {
             "type": "string"
           },
@@ -4390,9 +4387,6 @@
               "null"
             ]
           },
-          "source": {
-            "type": "string"
-          },
           "templates": {
             "items": {
               "$ref": "#/components/schemas/TemplateStatus"
@@ -4415,8 +4409,6 @@
           "homepage",
           "repo",
           "license",
-          "builtin",
-          "source",
           "active",
           "templates",
           "pageTemplates",
@@ -12018,7 +12010,7 @@
     },
     "/api/v1/console/themes": {
       "get": {
-        "description": "含内置主题；加载失败的主题以 broken 列出并附原因。",
+        "description": "加载失败的主题以 broken 列出并附原因。",
         "operationId": "themes-list",
         "responses": {
           "200": {
@@ -12169,7 +12161,7 @@
     },
     "/api/v1/console/themes/{name}": {
       "delete": {
-        "description": "删除主题目录及其全部设置值。内置主题与当前启用的主题不可删除。",
+        "description": "删除主题目录及其全部设置值。当前启用的主题不可删除。",
         "operationId": "themes-delete",
         "parameters": [
           {
@@ -12525,90 +12517,6 @@
           }
         ],
         "summary": "重新加载主题",
-        "tags": [
-          "themes"
-        ]
-      }
-    },
-    "/api/v1/console/themes/{name}/restore": {
-      "post": {
-        "description": "把内置主题的磁盘副本重新解压一遍，站长对它的全部改动都会丢失。只有内置主题有此操作。",
-        "operationId": "themes-restore",
-        "parameters": [
-          {
-            "description": "主题标识",
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "description": "主题标识",
-              "maxLength": 64,
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/View"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "bearer": []
-          }
-        ],
-        "summary": "把内置主题恢复出厂",
         "tags": [
           "themes"
         ]
@@ -15452,7 +15360,7 @@
             },
             "description": "OK"
           },
-          "default": {
+          "404": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15460,7 +15368,17 @@
                 }
               }
             },
-            "description": "Error"
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Internal Server Error"
           }
         },
         "summary": "当前启用的主题",

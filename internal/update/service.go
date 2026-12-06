@@ -171,7 +171,7 @@ type Service struct {
 
 // NewService 构造服务。
 func NewService(cfg config.Config, current version.Info, logger *slog.Logger) *Service {
-	env := DetectEnvironment()
+	env := DetectEnvironment(cfg.WebDir)
 	userAgent := fmt.Sprintf("lumo/%s (+https://github.com/%s)", current.Version, cfg.Update.Repo)
 	backupDir := filepath.Join(cfg.DataDir, workdir.BackupsDirName)
 
@@ -181,7 +181,7 @@ func NewService(cfg config.Config, current version.Info, logger *slog.Logger) *S
 		current:    current,
 		source:     NewSource(cfg.Update.Repo, cfg.Update.Token, userAgent, cfg.Update.APIBase),
 		downloader: NewDownloader(cfg.Update.Token, userAgent, logger),
-		installer:  NewInstaller(env, backupDir),
+		installer:  NewInstaller(env, backupDir, env.WebDir),
 		backupDir:  backupDir,
 		cacheDir:   filepath.Join(cfg.DataDir, workdir.CacheDirName, updateCacheDir),
 		dataDir:    cfg.DataDir,
